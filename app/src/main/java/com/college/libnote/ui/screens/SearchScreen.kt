@@ -31,9 +31,17 @@ import java.util.*
 fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
     val query by viewModel.searchQuery.collectAsState()
     val state by viewModel.searchState.collectAsState()
+    val recommendedBooks by viewModel.recommendedBooks.collectAsState()
+    val isLoadingRecommendations by viewModel.isLoadingRecommendations.collectAsState()
     val isOnline by viewModel.isOnline.collectAsState()
     val isDarkTheme by viewModel.isDarkTheme.collectAsState()
     val tags = listOf("Алгоритмы", "История", "Экономика", "Физика", "Пушкин")
+
+    LaunchedEffect(Unit) {
+        if (query.isBlank()) {
+            viewModel.refreshRecommendations()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(
@@ -95,16 +103,57 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
         }
 
         Spacer(Modifier.height(12.dp))
-
         when (val s = state) {
             SearchUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-            SearchUiState.Empty -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    if (query.isBlank()) "Введите название книги или выберите тему выше"
-                    else "По вашему запросу книги не найдены"
-                )
+            SearchUiState.Empty -> {
+                if (query.isBlank()) {
+                    if (isLoadingRecommendations && recommendedBooks.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    } else if (recommendedBooks.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Подобрано по вашим оценкам",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${recommendedBooks.size} книг",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(recommendedBooks, key = { it.id }) { book ->
+                                BookListCard(
+                                    book = book,
+                                    isRecommended = true,
+                                    onClick = { onBookClick(book.id) }
+                                )
+                            }
+                        }
+                    } else {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "Введите название книги или выберите тему выше",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("По вашему запросу книги не найдены")
+                    }
+                }
             }
             SearchUiState.NoCacheOffline -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("Нет подключения к сети и сохранённого кэша для этого запроса")
@@ -123,7 +172,7 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
                         if (s.isFromCache) "Из кэша • обновлено $dateStr" else "Актуально • $dateStr",
-                                style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium,
                         color = if (s.isStale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text("${s.books.size} книг", style = MaterialTheme.typography.labelMedium)
@@ -131,15 +180,24 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(s.books, key = { it.id }) { book ->
-                        BookListCard(book = book, onClick = { onBookClick(book.id) })
+                        BookListCard(
+                            book = book,
+                            isRecommended = false,
+                            onClick = { onBookClick(book.id) }
+                        )
                     }
                 }
             }
         }
     }
 }
+
 @Composable
-private fun BookListCard(book: Book, onClick: () -> Unit) {
+private fun BookListCard(
+    book: Book,
+    isRecommended: Boolean = false,
+    onClick: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp)
@@ -153,6 +211,32 @@ private fun BookListCard(book: Book, onClick: () -> Unit) {
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
+                if (isRecommended) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(12.dp),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Рекомендовано",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
                 Text(book.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(book.authors, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))

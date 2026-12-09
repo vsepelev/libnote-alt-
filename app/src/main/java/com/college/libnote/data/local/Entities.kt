@@ -45,6 +45,7 @@ data class SavedBookEntity(
     val infoLink: String? = null,
     val userNote: String,
     val readingStatus: String? = null,
+    val userRating: Int? = null, // Оценка от 1 до 5 (null = не оценено)
     val savedAtMillis: Long,
     val metadataUpdatedAtMillis: Long
 )
@@ -53,10 +54,10 @@ data class SavedBookEntity(
 data class BookAnnotationEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val bookId: String,
-    val pageIndex: Int,          // Номер страницы (начиная с 0)
-    val totalPagesSnapshot: Int, // Сколько всего страниц было при сохранении
-    val quoteText: String,       // Выбранный абзац / фрагмент текста (пусто для обычной закладки)
-    val comment: String,         // Личная пометка пользователя
-    val isBookmark: Boolean,     // true = закладка на страницу, false = текстовая пометка/цитата
+    val pageIndex: Int,
+    val totalPagesSnapshot: Int,
+    val quoteText: String,
+    val comment: String,
+    val isBookmark: Boolean,
     val createdAtMillis: Long
 )

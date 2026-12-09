@@ -36,6 +36,7 @@ data class DetailUiState(
     val otherBooksByAuthor: List<Book> = emptyList(),
     val noteText: String = "",
     val readingStatus: ReadingStatus? = null,
+    val userRating: Int? = null,
     val isSaved: Boolean = false,
     val saveMessage: String? = null,
     val isTranslating: Boolean = false,
@@ -62,6 +63,12 @@ class LibnoteViewModel(
 
     private val _searchState = MutableStateFlow<SearchUiState>(SearchUiState.Empty)
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+
+    private val _recommendedBooks = MutableStateFlow<List<Book>>(emptyList())
+    val recommendedBooks: StateFlow<List<Book>> = _recommendedBooks.asStateFlow()
+
+    private val _isLoadingRecommendations = MutableStateFlow(false)
+    val isLoadingRecommendations: StateFlow<Boolean> = _isLoadingRecommendations.asStateFlow()
 
     private val _detailState = MutableStateFlow(DetailUiState())
     val detailState: StateFlow<DetailUiState> = _detailState.asStateFlow()
@@ -93,6 +100,18 @@ class LibnoteViewModel(
 
     private var searchJob: Job? = null
 
+    init {
+        refreshRecommendations()
+    }
+
+    fun refreshRecommendations() {
+        viewModelScope.launch {
+            _isLoadingRecommendations.value = true
+            _recommendedBooks.value = repository.getRecommendedBooks()
+            _isLoadingRecommendations.value = false
+        }
+    }
+
     fun toggleTheme() {
         val next = !_isDarkTheme.value
         _isDarkTheme.value = next
@@ -104,6 +123,7 @@ class LibnoteViewModel(
         searchJob?.cancel()
         if (newQuery.isBlank()) {
             _searchState.value = SearchUiState.Empty
+            refreshRecommendations()
             return
         }
         searchJob = viewModelScope.launch {
@@ -117,6 +137,7 @@ class LibnoteViewModel(
         searchJob?.cancel()
         if (query.isBlank()) {
             _searchState.value = SearchUiState.Empty
+            refreshRecommendations()
             return
         }
         executeSearch(query)
@@ -142,7 +163,6 @@ class LibnoteViewModel(
             }
         }
     }
-
     fun loadBookDetail(bookId: String) {
         viewModelScope.launch {
             _detailState.value = DetailUiState(isLoading = true)
@@ -154,6 +174,7 @@ class LibnoteViewModel(
                 otherBooksByAuthor = bundle.otherBooksByAuthor,
                 noteText = bundle.note,
                 readingStatus = bundle.status,
+                userRating = bundle.userRating,
                 isSaved = alreadySaved
             )
         }
@@ -170,7 +191,12 @@ class LibnoteViewModel(
         val currentBook = _detailState.value.book ?: return
         if (_detailState.value.isSaved) {
             viewModelScope.launch {
-                repository.saveBookWithNoteAndStatus(currentBook, _detailState.value.noteText, nextStatus)
+                repository.saveBookWithNoteAndStatus(
+                    book = currentBook,
+                    note = _detailState.value.noteText,
+                    status = nextStatus,
+                    rating = _detailState.value.userRating
+                )
                 _detailState.update {
                     it.copy(
                         saveMessage = if (nextStatus != null) "Статус: ${nextStatus.label}" else "Статус снят"
@@ -180,6 +206,29 @@ class LibnoteViewModel(
         }
     }
 
+    fun onDetailRatingChanged(clickedRating: Int) {
+        val currentBook = _detailState.value.book ?: return
+        val nextRating = if (_detailState.value.userRating == clickedRating) null else clickedRating
+        _detailState.update {
+            it.copy(
+                userRating = nextRating,
+                isSaved = true,
+                saveMessage = if (nextRating != null) "Оценка: $nextRating из 5" else "Оценка снята"
+            )
+        }
+        viewModelScope.launch {
+            repository.rateBook(currentBook, nextRating)
+            refreshRecommendations()
+        }
+    }
+
+    fun rateBookFromShelf(book: Book, clickedRating: Int, currentRating: Int?) {
+        val nextRating = if (currentRating == clickedRating) null else clickedRating
+        viewModelScope.launch {
+            repository.rateBook(book, nextRating)
+            refreshRecommendations()
+        }
+    }
 
     fun saveCurrentBook() {
         val currentBook = _detailState.value.book ?: return
@@ -187,7 +236,8 @@ class LibnoteViewModel(
             repository.saveBookWithNoteAndStatus(
                 book = currentBook,
                 note = _detailState.value.noteText,
-                status = _detailState.value.readingStatus
+                status = _detailState.value.readingStatus,
+                rating = _detailState.value.userRating
             )
             _detailState.update { it.copy(isSaved = true, saveMessage = "Сохранено на полку") }
         }
@@ -233,7 +283,10 @@ class LibnoteViewModel(
     }
 
     fun deleteFromShelf(bookId: String) {
-        viewModelScope.launch { repository.deleteSavedBook(bookId) }
+        viewModelScope.launch {
+            repository.deleteSavedBook(bookId)
+            refreshRecommendations()
+        }
     }
 
     fun refreshShelfMetadata(onResult: (String) -> Unit) {
@@ -248,7 +301,6 @@ class LibnoteViewModel(
         }
     }
 
-    // === Управление закладками и текстовыми пометками в читалке ===
     private val _activeReaderBookId = MutableStateFlow("")
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

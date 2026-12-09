@@ -1,6 +1,7 @@
 package com.college.libnote.data.repository
 
 import com.college.libnote.BuildConfig
+import com.college.libnote.data.local.BookAnnotationEntity
 import com.college.libnote.data.local.LibnoteDao
 import com.college.libnote.data.local.SavedBookEntity
 import com.college.libnote.data.mapper.toBook
@@ -32,9 +33,9 @@ data class BookDetailBundle(
     val book: Book?,
     val note: String,
     val status: ReadingStatus?,
+    val userRating: Int?,
     val otherBooksByAuthor: List<Book>
 )
-
 
 class BookRepository(
     private val api: GoogleBooksApi,
@@ -44,6 +45,7 @@ class BookRepository(
     companion object {
         val CACHE_TTL_MILLIS = TimeUnit.DAYS.toMillis(7)
     }
+
     fun observeBookAnnotations(bookId: String) = dao.observeAnnotationsForBook(bookId)
 
     suspend fun togglePageBookmark(bookId: String, pageIndex: Int, totalPages: Int, currentlyBookmarked: Boolean) {
@@ -51,7 +53,7 @@ class BookRepository(
             dao.removePageBookmark(bookId, pageIndex)
         } else {
             dao.insertAnnotation(
-                com.college.libnote.data.local.BookAnnotationEntity(
+                BookAnnotationEntity(
                     bookId = bookId,
                     pageIndex = pageIndex,
                     totalPagesSnapshot = totalPages,
@@ -72,7 +74,7 @@ class BookRepository(
         comment: String
     ) {
         dao.insertAnnotation(
-            com.college.libnote.data.local.BookAnnotationEntity(
+            BookAnnotationEntity(
                 bookId = bookId,
                 pageIndex = pageIndex,
                 totalPagesSnapshot = totalPages,
@@ -85,7 +87,6 @@ class BookRepository(
     }
 
     suspend fun deleteAnnotation(annotationId: Long) = dao.deleteAnnotationById(annotationId)
-
 
     suspend fun searchBooks(rawQuery: String): SearchResult {
         val normalizedTag = rawQuery.trim().lowercase()
@@ -151,10 +152,125 @@ class BookRepository(
         }
     }
 
+    suspend fun getRecommendedBooks(): List<Book> {
+        val ratedEntities = dao.getRatedBooksOnce()
+        if (ratedEntities.isEmpty()) return emptyList()
+
+        val ratedBookIds = ratedEntities.map { it.bookId }.toSet()
+        val ratedTitlesLower = ratedEntities.map { it.title.trim().lowercase() }.toSet()
+
+        val likedBooks = ratedEntities.filter { (it.userRating ?: 0) >= 4 }
+        if (likedBooks.isEmpty()) return emptyList()
+
+        val dislikedBooks = ratedEntities.filter { (it.userRating ?: 0) in 1..2 }
+
+        val authorScores = mutableMapOf<String, Int>()
+        val authorDisplayNames = mutableMapOf<String, String>()
+        for (entity in likedBooks) {
+            val weight = if (entity.userRating == 5) 2 else 1
+            val authors = entity.authors.split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != "Автор не указан" }
+            for (author in authors) {
+                val key = author.lowercase()
+                authorScores[key] = (authorScores[key] ?: 0) + weight
+                authorDisplayNames.putIfAbsent(key, author)
+            }
+        }
+
+        val dislikedAuthors = dislikedBooks.flatMap { entity ->
+            entity.authors.split(",")
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() && it != "автор не указан" }
+        }.toSet()
+
+        val genreScores = mutableMapOf<String, Int>()
+        val genreDisplayNames = mutableMapOf<String, String>()
+        for (entity in likedBooks) {
+            val weight = if (entity.userRating == 5) 2 else 1
+            val genres = entity.categoriesSerialized.split("|").map { it.trim() }.filter { it.isNotBlank() }
+            for (genre in genres) {
+                val key = genre.lowercase()
+                genreScores[key] = (genreScores[key] ?: 0) + weight
+                genreDisplayNames.putIfAbsent(key, genre)
+            }
+        }
+        for (entity in dislikedBooks) {
+            val genres = entity.categoriesSerialized.split("|").map { it.trim() }.filter { it.isNotBlank() }
+            for (genre in genres) {
+                val key = genre.lowercase()
+                genreScores[key] = (genreScores[key] ?: 0) - 2
+            }
+        }
+
+        val topAuthors = authorScores.entries
+            .filter { it.key !in dislikedAuthors && it.value > 0 }
+            .sortedByDescending { it.value }
+            .take(3)
+            .mapNotNull { authorDisplayNames[it.key] }
+
+        val topGenres = genreScores.entries
+            .filter { it.value > 0 }
+            .sortedByDescending { it.value }
+            .take(3)
+            .mapNotNull { genreDisplayNames[it.key] }
+
+        if (!networkMonitor.isOnline()) return emptyList()
+
+        val candidates = mutableListOf<Pair<Book, Int>>()
+
+        for (author in topAuthors) {
+            try {
+                val response = api.searchVolumes(
+                    query = "inauthor:\"$author\"",
+                    maxResults = 10,
+                    apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                )
+                val allowed = ContentFilter.filterSearchResults(author, response.items).getOrNull().orEmpty()
+                for (dto in allowed) {
+                    val book = dto.toDomain()
+                    candidates.add(book to 10)
+                }
+            } catch (_: Exception) { }
+        }
+
+        for (genre in topGenres) {
+            try {
+                val response = api.searchVolumes(
+                    query = "subject:\"$genre\"",
+                    maxResults = 10,
+                    apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                )
+                val allowed = ContentFilter.filterSearchResults(genre, response.items).getOrNull().orEmpty()
+                for (dto in allowed) {
+                    val book = dto.toDomain()
+                    candidates.add(book to 5)
+                }
+            } catch (_: Exception) { }
+        }
+
+        return candidates
+            .filter { (book, _) ->
+                val isAlreadyRated = book.id in ratedBookIds || book.title.trim().lowercase() in ratedTitlesLower
+                val hasDislikedAuthor = book.authorsList.any { it.trim().lowercase() in dislikedAuthors }
+                !isAlreadyRated && !hasDislikedAuthor && ContentFilter.isBookAllowedLocal(book)
+            }
+            .groupBy { it.first.id }
+            .map { (_, pairs) ->
+                val book = pairs.first().first
+                val totalScore = pairs.sumOf { it.second }
+                book to totalScore
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .distinctBy { it.title.trim().lowercase() }
+            .take(15)
+    }
     suspend fun getBookDetails(bookId: String): BookDetailBundle {
         val saved = dao.getSavedBookById(bookId)
         val initialNote = saved?.userNote ?: ""
         val initialStatus = ReadingStatus.fromCode(saved?.readingStatus)
+        val initialRating = saved?.userRating
 
         var resolvedBook: Book? = null
 
@@ -163,7 +279,7 @@ class BookRepository(
                 val dto = api.getVolumeById(bookId, BuildConfig.GOOGLE_BOOKS_API_KEY)
                 val allowed = ContentFilter.filterSearchResults(dto.volumeInfo.title.orEmpty(), listOf(dto)).getOrNull()
                 if (allowed.isNullOrEmpty()) {
-                    return BookDetailBundle(null, "", null, emptyList())
+                    return BookDetailBundle(null, "", null, null, emptyList())
                 }
                 resolvedBook = dto.toDomain()
                 dao.upsertCachedBooks(listOf(resolvedBook.toCachedEntity("detail_$bookId", System.currentTimeMillis())))
@@ -190,6 +306,7 @@ class BookRepository(
             book = resolvedBook,
             note = initialNote,
             status = initialStatus,
+            userRating = initialRating,
             otherBooksByAuthor = otherBooks
         )
     }
@@ -217,8 +334,14 @@ class BookRepository(
             list.map { it.toDomain() }.filter { ContentFilter.isBookAllowedLocal(it.book) }
         }
 
-    suspend fun saveBookWithNoteAndStatus(book: Book, note: String, status: ReadingStatus?) {
+    suspend fun saveBookWithNoteAndStatus(
+        book: Book,
+        note: String,
+        status: ReadingStatus?,
+        rating: Int? = null
+    ) {
         if (!ContentFilter.isBookAllowedLocal(book)) return
+        val existing = dao.getSavedBookById(book.id)
         val now = System.currentTimeMillis()
         dao.upsertSavedBook(
             SavedBookEntity(
@@ -240,17 +363,55 @@ class BookRepository(
                 infoLink = book.infoLink,
                 userNote = note.trim(),
                 readingStatus = status?.name,
-                savedAtMillis = now,
+                userRating = rating ?: existing?.userRating,
+                savedAtMillis = existing?.savedAtMillis ?: now,
                 metadataUpdatedAtMillis = now
             )
         )
     }
 
+    suspend fun rateBook(book: Book, rating: Int?) {
+        if (!ContentFilter.isBookAllowedLocal(book)) return
+        val validRating = rating?.coerceIn(1, 5)
+        val existing = dao.getSavedBookById(book.id)
+        val now = System.currentTimeMillis()
+
+        if (existing != null) {
+            dao.updateBookRating(book.id, validRating)
+        } else {
+            dao.upsertSavedBook(
+                SavedBookEntity(
+                    bookId = book.id,
+                    title = book.title,
+                    authors = book.authors,
+                    publisher = book.publisher,
+                    publishedYear = book.publishedYear,
+                    pageCount = book.pageCount,
+                    isbn = book.isbn,
+                    averageRating = book.averageRating,
+                    description = book.description,
+                    categoriesSerialized = book.categories.joinToString("|"),
+                    thumbnailUrl = book.thumbnailUrl,
+                    isPublicDomain = book.isPublicDomain,
+                    viewability = book.viewability,
+                    webReaderLink = book.webReaderLink,
+                    buyLink = book.buyLink,
+                    infoLink = book.infoLink,
+                    userNote = "",
+                    readingStatus = null,
+                    userRating = validRating,
+                    savedAtMillis = now,
+                    metadataUpdatedAtMillis = now
+                )
+            )
+        }
+    }
+
     suspend fun deleteSavedBook(bookId: String) = dao.deleteSavedBook(bookId)
 
-    suspend fun refreshSavedBooksMetadata(): Result<Int> {
+    suspend fun refreshSavedBooksMetadata(): kotlin.Result<Int> {
         if (!networkMonitor.isOnline()) {
-            return Result.failure(IllegalStateException("Нет подключения к интернету"))
+            return kotlin.Result.failure(IllegalStateException("Нет подключения к интернету"))
         }
         return try {
             val savedList = dao.getAllSavedBooksOnce()
@@ -285,9 +446,9 @@ class BookRepository(
                 )
                 updatedCount++
             }
-            Result.success(updatedCount)
+            kotlin.Result.success(updatedCount)
         } catch (e: Exception) {
-            Result.failure(e)
+            kotlin.Result.failure(e)
         }
     }
 }
