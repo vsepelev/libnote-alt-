@@ -88,11 +88,14 @@ class BookRepository(
 
     suspend fun deleteAnnotation(annotationId: Long) = dao.deleteAnnotationById(annotationId)
 
-    suspend fun searchBooks(rawQuery: String): SearchResult {
-        val normalizedTag = rawQuery.trim().lowercase()
-        if (normalizedTag.isEmpty()) return SearchResult.Empty
+    suspend fun searchBooks(rawQuery: String, authorOnly: Boolean = false): SearchResult {
+        val cleanQuery = rawQuery.trim()
+        if (cleanQuery.isEmpty()) return SearchResult.Empty
 
-        ContentFilter.filterSearchResults(rawQuery, emptyList()).onFailure { err ->
+        val apiQuery = if (authorOnly) "inauthor:\"$cleanQuery\"" else cleanQuery
+        val normalizedTag = if (authorOnly) "author_${cleanQuery.lowercase()}" else cleanQuery.lowercase()
+
+        ContentFilter.filterSearchResults(cleanQuery, emptyList()).onFailure { err ->
             return SearchResult.Error(err.message ?: "Доступ к материалам ограничен законодательством РФ.")
         }
 
@@ -104,8 +107,9 @@ class BookRepository(
 
         if (!networkMonitor.isOnline()) {
             return if (cached.isNotEmpty()) {
+                val ranked = rankBooksByShelfSimilarity(cached.map { it.toDomain() }).map { it.first }
                 SearchResult.Success(
-                    books = cached.map { it.toDomain() },
+                    books = ranked,
                     isFromCache = true,
                     lastUpdatedMillis = cachedTimestamp,
                     isStale = isCacheStale
@@ -117,22 +121,24 @@ class BookRepository(
 
         return try {
             val response = api.searchVolumes(
-                query = rawQuery.trim(),
+                query = apiQuery,
+                maxResults = 25,
                 apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
             )
-            val allowedDtos = ContentFilter.filterSearchResults(rawQuery, response.items)
+            val allowedDtos = ContentFilter.filterSearchResults(cleanQuery, response.items)
                 .getOrElse { err ->
                     return SearchResult.Error(err.message ?: "Доступ к материалам ограничен законодательством РФ.")
                 }
-            val books = allowedDtos.map { it.toDomain() }
+            val rawBooks = allowedDtos.map { it.toDomain() }
 
-            if (books.isEmpty()) {
+            if (rawBooks.isEmpty()) {
                 SearchResult.Empty
             } else {
                 dao.clearCacheForQuery(normalizedTag)
-                dao.upsertCachedBooks(books.map { it.toCachedEntity(normalizedTag, now) })
+                dao.upsertCachedBooks(rawBooks.map { it.toCachedEntity(normalizedTag, now) })
+                val rankedBooks = rankBooksByShelfSimilarity(rawBooks).map { it.first }
                 SearchResult.Success(
-                    books = books,
+                    books = rankedBooks,
                     isFromCache = false,
                     lastUpdatedMillis = now,
                     isStale = false
@@ -140,8 +146,9 @@ class BookRepository(
             }
         } catch (e: Exception) {
             if (cached.isNotEmpty()) {
+                val ranked = rankBooksByShelfSimilarity(cached.map { it.toDomain() }).map { it.first }
                 SearchResult.Success(
-                    books = cached.map { it.toDomain() },
+                    books = ranked,
                     isFromCache = true,
                     lastUpdatedMillis = cachedTimestamp,
                     isStale = isCacheStale
@@ -150,6 +157,65 @@ class BookRepository(
                 SearchResult.Error(e.localizedMessage ?: "Ошибка сети или Google Books API")
             }
         }
+    }
+
+    /**
+     * Сортирует любой список книг так, чтобы первыми сверху шли книги,
+     * похожие по тематике (жанрам) и авторам на сохранённые книги на полке.
+     * Возвращает пару (Book, isSimilarToShelf).
+     */
+    suspend fun rankBooksByShelfSimilarity(books: List<Book>): List<Pair<Book, Boolean>> {
+        val savedEntities = dao.getAllSavedBooksOnce()
+        if (savedEntities.isEmpty()) return books.map { it to false }
+
+        val likedGenres = mutableMapOf<String, Int>()
+        val likedAuthors = mutableMapOf<String, Int>()
+        val dislikedAuthors = mutableSetOf<String>()
+
+        for (entity in savedEntities) {
+            val rating = entity.userRating
+            if (rating != null && rating in 1..2) {
+                entity.authors.split(",").map { it.trim().lowercase() }.forEach { dislikedAuthors.add(it) }
+                continue
+            }
+            // Вес: оценка 5 -> +3, оценка 4 -> +2, просто на полке без оценки -> +1
+            val weight = when (rating) {
+                5 -> 3
+                4 -> 2
+                3 -> 0
+                else -> 1
+            }
+            if (weight > 0) {
+                entity.categoriesSerialized.split("|")
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotBlank() }
+                    .forEach { genre -> likedGenres[genre] = (likedGenres[genre] ?: 0) + weight }
+
+                entity.authors.split(",")
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotBlank() && it != "автор не указан" }
+                    .forEach { author -> likedAuthors[author] = (likedAuthors[author] ?: 0) + weight }
+            }
+        }
+
+        return books.map { book ->
+            var score = 0
+            val bookGenresLower = book.categories.map { it.trim().lowercase() }
+            val bookAuthorsLower = book.authorsList.map { it.trim().lowercase() }
+
+            if (bookAuthorsLower.any { it in dislikedAuthors }) {
+                score -= 10
+            }
+            for (g in bookGenresLower) {
+                score += (likedGenres[g] ?: 0) * 2
+            }
+            for (a in bookAuthorsLower) {
+                score += (likedAuthors[a] ?: 0) * 3
+            }
+            Triple(book, score, score > 0)
+        }
+            .sortedByDescending { it.second }
+            .map { it.first to it.third }
     }
 
     suspend fun getRecommendedBooks(): List<Book> {

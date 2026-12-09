@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
@@ -19,7 +20,10 @@ import com.college.libnote.ui.screens.SearchScreen
 import com.college.libnote.ui.screens.ShelfScreen
 
 @Composable
-fun LibnoteApp(viewModel: LibnoteViewModel) {
+fun LibnoteApp(
+    viewModel: LibnoteViewModel,
+    onThemeToggleWithOrigin: (Offset) -> Unit = { viewModel.toggleTheme() }
+) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
@@ -60,7 +64,8 @@ fun LibnoteApp(viewModel: LibnoteViewModel) {
             composable("search") {
                 SearchScreen(
                     viewModel = viewModel,
-                    onBookClick = { bookId -> navController.navigate("detail/$bookId") }
+                    onBookClick = { bookId -> navController.navigate("detail/$bookId") },
+                    onThemeToggleWithOrigin = onThemeToggleWithOrigin
                 )
             }
             composable("shelf") {

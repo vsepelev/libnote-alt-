@@ -1,5 +1,7 @@
 package com.college.libnote.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -14,8 +16,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -28,17 +34,49 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
-fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
+fun SearchScreen(
+    viewModel: LibnoteViewModel,
+    onBookClick: (String) -> Unit,
+    onThemeToggleWithOrigin: (Offset) -> Unit = { viewModel.toggleTheme() }
+) {
     val query by viewModel.searchQuery.collectAsState()
     val state by viewModel.searchState.collectAsState()
     val recommendedBooks by viewModel.recommendedBooks.collectAsState()
     val isLoadingRecommendations by viewModel.isLoadingRecommendations.collectAsState()
+    val isAuthorMode by viewModel.isAuthorSearchMode.collectAsState()
+    val selectedGenre by viewModel.selectedGenreFilter.collectAsState()
+    val similarBookIds by viewModel.similarBookIds.collectAsState()
+    val savedBooks by viewModel.savedBooks.collectAsState()
     val isOnline by viewModel.isOnline.collectAsState()
     val isDarkTheme by viewModel.isDarkTheme.collectAsState()
-    val tags = listOf("Алгоритмы", "История", "Экономика", "Физика", "Пушкин")
+
+    var themeButtonCenter by remember { mutableStateOf(Offset.Zero) }
+
+    val themeRotation by animateFloatAsState(
+        targetValue = if (isDarkTheme) 180f else 0f,
+        animationSpec = tween(durationMillis = 1200),
+        label = "themeIconRotation"
+    )
+
+    val genreOptions = remember {
+        listOf(
+            "Художественная литература",
+            "История",
+            "Наука",
+            "Программирование и IT",
+            "Философия",
+            "Психология",
+            "Экономика",
+            "Биографии",
+            "Поэзия",
+            "Искусство",
+            "Медицина",
+            "Право"
+        )
+    }
 
     LaunchedEffect(Unit) {
-        if (query.isBlank()) {
+        if (query.isBlank() && selectedGenre == null) {
             viewModel.refreshRecommendations()
         }
     }
@@ -57,23 +95,57 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                     else -> "Онлайн"
                 }
                 AssistChip(onClick = {}, label = { Text(statusText) })
-                IconButton(onClick = viewModel::toggleTheme) {
+                IconButton(
+                    onClick = { onThemeToggleWithOrigin(themeButtonCenter) },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        themeButtonCenter = coords.boundsInRoot().center
+                    }
+                ) {
                     Icon(
                         imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                        contentDescription = "Сменить тему"
+                        contentDescription = "Сменить тему",
+                        modifier = Modifier.rotate(themeRotation)
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = !isAuthorMode,
+                onClick = { viewModel.toggleAuthorSearchMode(false) },
+                label = { Text("Все книги") },
+                leadingIcon = if (!isAuthorMode) {
+                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                } else null
+            )
+            FilterChip(
+                selected = isAuthorMode,
+                onClick = { viewModel.toggleAuthorSearchMode(true) },
+                label = { Text("Поиск по автору") },
+                leadingIcon = {
+                    Icon(Icons.Default.PersonSearch, contentDescription = null, modifier = Modifier.size(16.dp))
+                }
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
 
         OutlinedTextField(
             value = query,
             onValueChange = viewModel::onSearchQueryChange,
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Поиск книг, авторов, тем...") },
-            leadingIcon = { Icon(Icons.Default.Search, null) },
+            placeholder = {
+                Text(if (isAuthorMode) "Введите имя автора (например, Достоевский)..." else "Поиск книг, авторов, тем...")
+            },
+            leadingIcon = {
+                Icon(if (isAuthorMode) Icons.Default.Person else Icons.Default.Search, null)
+            },
             trailingIcon = {
                 Row {
                     if (query.isNotEmpty()) {
@@ -93,11 +165,18 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
         Spacer(Modifier.height(8.dp))
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(tags) { tag ->
+            item {
                 FilterChip(
-                    selected = query.equals(tag, ignoreCase = true),
-                    onClick = { viewModel.onChipOrSubmitSearch(tag) },
-                    label = { Text(tag) }
+                    selected = selectedGenre == null,
+                    onClick = { viewModel.selectGenreFilter(null) },
+                    label = { Text("Все жанры") }
+                )
+            }
+            items(genreOptions) { genre ->
+                FilterChip(
+                    selected = selectedGenre.equals(genre, ignoreCase = true),
+                    onClick = { viewModel.selectGenreFilter(genre) },
+                    label = { Text(genre) }
                 )
             }
         }
@@ -108,7 +187,7 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                 CircularProgressIndicator()
             }
             SearchUiState.Empty -> {
-                if (query.isBlank()) {
+                if (query.isBlank() && selectedGenre == null) {
                     if (isLoadingRecommendations && recommendedBooks.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
@@ -135,7 +214,7 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                             items(recommendedBooks, key = { it.id }) { book ->
                                 BookListCard(
                                     book = book,
-                                    isRecommended = true,
+                                    badgeText = "Рекомендовано",
                                     onClick = { onBookClick(book.id) }
                                 )
                             }
@@ -143,7 +222,7 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                "Введите название книги или выберите тему выше",
+                                "Введите название книги, имя автора или выберите жанр выше",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
@@ -168,6 +247,17 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                 Button(onClick = { viewModel.onChipOrSubmitSearch(query) }) { Text("Повторить") }
             }
             is SearchUiState.Success -> {
+                val filteredBooks = remember(s.books, selectedGenre) {
+                    if (selectedGenre == null) s.books
+                    else s.books.filter { book ->
+                        book.categories.any { rawCat ->
+                            val ruCat = LibnoteViewModel.translateGenreToRu(rawCat)
+                            ruCat.equals(selectedGenre, ignoreCase = true) ||
+                                    rawCat.equals(selectedGenre, ignoreCase = true)
+                        }
+                    }.ifEmpty { s.books }
+                }
+
                 val dateStr = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(s.lastUpdatedMillis))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
@@ -175,14 +265,15 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                         style = MaterialTheme.typography.labelMedium,
                         color = if (s.isStale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text("${s.books.size} книг", style = MaterialTheme.typography.labelMedium)
+                    Text("${filteredBooks.size} книг", style = MaterialTheme.typography.labelMedium)
                 }
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(s.books, key = { it.id }) { book ->
+                    items(filteredBooks, key = { it.id }) { book ->
+                        val isSimilar = book.id in similarBookIds
                         BookListCard(
                             book = book,
-                            isRecommended = false,
+                            badgeText = if (isSimilar) "Похоже на ваши книги" else null,
                             onClick = { onBookClick(book.id) }
                         )
                     }
@@ -195,7 +286,7 @@ fun SearchScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
 @Composable
 private fun BookListCard(
     book: Book,
-    isRecommended: Boolean = false,
+    badgeText: String? = null,
     onClick: () -> Unit
 ) {
     Card(
@@ -211,7 +302,7 @@ private fun BookListCard(
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                if (isRecommended) {
+                if (badgeText != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(6.dp)
@@ -228,7 +319,7 @@ private fun BookListCard(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Рекомендовано",
+                                text = badgeText,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
