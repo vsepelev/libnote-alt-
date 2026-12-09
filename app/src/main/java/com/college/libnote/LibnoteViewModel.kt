@@ -1,0 +1,291 @@
+package com.college.libnote
+
+import android.content.SharedPreferences
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.college.libnote.data.repository.BookRepository
+import com.college.libnote.data.repository.SearchResult
+import com.college.libnote.domain.model.Book
+import com.college.libnote.domain.model.ReadingStatus
+import com.college.libnote.domain.model.SavedBook
+import com.college.libnote.util.BookTranslator
+import com.college.libnote.util.ContentFilter
+import com.college.libnote.util.NetworkMonitor
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+
+sealed interface SearchUiState {
+    data object Loading : SearchUiState
+    data class Success(
+        val books: List<Book>,
+        val isFromCache: Boolean,
+        val lastUpdatedMillis: Long,
+        val isStale: Boolean
+    ) : SearchUiState
+    data object Empty : SearchUiState
+    data object NoCacheOffline : SearchUiState
+    data class Error(val message: String) : SearchUiState
+}
+
+data class DetailUiState(
+    val isLoading: Boolean = true,
+    val book: Book? = null,
+    val otherBooksByAuthor: List<Book> = emptyList(),
+    val noteText: String = "",
+    val readingStatus: ReadingStatus? = null,
+    val isSaved: Boolean = false,
+    val saveMessage: String? = null,
+    val isTranslating: Boolean = false,
+    val translatedDescription: String? = null,
+    val translateError: String? = null
+)
+
+class LibnoteViewModel(
+    private val repository: BookRepository,
+    networkMonitor: NetworkMonitor,
+    private val prefs: SharedPreferences
+) : ViewModel() {
+
+    private val translator = BookTranslator()
+
+    private val _isDarkTheme = MutableStateFlow(prefs.getBoolean("dark_theme", false))
+    val isDarkTheme: StateFlow<Boolean> = _isDarkTheme.asStateFlow()
+
+    val isOnline: StateFlow<Boolean> = networkMonitor.onlineStatusFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), networkMonitor.isOnline())
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchState = MutableStateFlow<SearchUiState>(SearchUiState.Empty)
+    val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+
+    private val _detailState = MutableStateFlow(DetailUiState())
+    val detailState: StateFlow<DetailUiState> = _detailState.asStateFlow()
+
+    private val _shelfQuery = MutableStateFlow("")
+    val shelfQuery: StateFlow<String> = _shelfQuery.asStateFlow()
+
+    private val _shelfStatusFilter = MutableStateFlow<ReadingStatus?>(null)
+    val shelfStatusFilter: StateFlow<ReadingStatus?> = _shelfStatusFilter.asStateFlow()
+
+    private val _isRefreshingShelf = MutableStateFlow(false)
+    val isRefreshingShelf: StateFlow<Boolean> = _isRefreshingShelf.asStateFlow()
+
+    val savedBooks: StateFlow<List<SavedBook>> = combine(
+        repository.observeSavedBooks(),
+        _shelfQuery,
+        _shelfStatusFilter
+    ) { list, query, statusFilter ->
+        val q = query.trim().lowercase()
+        list.filter { item ->
+            val matchesStatus = statusFilter == null || item.readingStatus == statusFilter
+            val matchesQuery = q.isEmpty() ||
+                    item.book.title.lowercase().contains(q) ||
+                    item.book.authors.lowercase().contains(q) ||
+                    item.userNote.lowercase().contains(q)
+            matchesStatus && matchesQuery
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private var searchJob: Job? = null
+
+    fun toggleTheme() {
+        val next = !_isDarkTheme.value
+        _isDarkTheme.value = next
+        prefs.edit().putBoolean("dark_theme", next).apply()
+    }
+
+    fun onSearchQueryChange(newQuery: String) {
+        _searchQuery.value = newQuery
+        searchJob?.cancel()
+        if (newQuery.isBlank()) {
+            _searchState.value = SearchUiState.Empty
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(500)
+            executeSearch(newQuery)
+        }
+    }
+
+    fun onChipOrSubmitSearch(query: String) {
+        _searchQuery.value = query
+        searchJob?.cancel()
+        if (query.isBlank()) {
+            _searchState.value = SearchUiState.Empty
+            return
+        }
+        executeSearch(query)
+    }
+
+    private fun executeSearch(query: String) {
+        viewModelScope.launch {
+            ContentFilter.filterSearchResults(query, emptyList()).onFailure { err ->
+                _searchState.value = SearchUiState.Error(
+                    err.message ?: "Доступ к запрашиваемым материалам ограничен в соответствии с законодательством РФ."
+                )
+                return@launch
+            }
+
+            _searchState.value = SearchUiState.Loading
+            _searchState.value = when (val res = repository.searchBooks(query)) {
+                is SearchResult.Success -> SearchUiState.Success(
+                    res.books, res.isFromCache, res.lastUpdatedMillis, res.isStale
+                )
+                SearchResult.Empty -> SearchUiState.Empty
+                SearchResult.NoCacheOffline -> SearchUiState.NoCacheOffline
+                is SearchResult.Error -> SearchUiState.Error(res.message)
+            }
+        }
+    }
+
+    fun loadBookDetail(bookId: String) {
+        viewModelScope.launch {
+            _detailState.value = DetailUiState(isLoading = true)
+            val bundle = repository.getBookDetails(bookId)
+            val alreadySaved = savedBooks.value.any { it.book.id == bookId }
+            _detailState.value = DetailUiState(
+                isLoading = false,
+                book = bundle.book,
+                otherBooksByAuthor = bundle.otherBooksByAuthor,
+                noteText = bundle.note,
+                readingStatus = bundle.status,
+                isSaved = alreadySaved
+            )
+        }
+    }
+
+    fun onNoteChanged(text: String) {
+        _detailState.update { it.copy(noteText = text, saveMessage = null) }
+    }
+
+    fun onReadingStatusChanged(clickedStatus: ReadingStatus) {
+        val nextStatus = if (_detailState.value.readingStatus == clickedStatus) null else clickedStatus
+        _detailState.update { it.copy(readingStatus = nextStatus, saveMessage = null) }
+
+        val currentBook = _detailState.value.book ?: return
+        if (_detailState.value.isSaved) {
+            viewModelScope.launch {
+                repository.saveBookWithNoteAndStatus(currentBook, _detailState.value.noteText, nextStatus)
+                _detailState.update {
+                    it.copy(
+                        saveMessage = if (nextStatus != null) "Статус: ${nextStatus.label}" else "Статус снят"
+                    )
+                }
+            }
+        }
+    }
+
+
+    fun saveCurrentBook() {
+        val currentBook = _detailState.value.book ?: return
+        viewModelScope.launch {
+            repository.saveBookWithNoteAndStatus(
+                book = currentBook,
+                note = _detailState.value.noteText,
+                status = _detailState.value.readingStatus
+            )
+            _detailState.update { it.copy(isSaved = true, saveMessage = "Сохранено на полку") }
+        }
+    }
+
+    fun canTranslateCurrentBook(): Boolean {
+        val desc = _detailState.value.book?.description ?: return false
+        return translator.needsTranslation(desc)
+    }
+
+    fun translateBookDescription() {
+        val currentBook = _detailState.value.book ?: return
+        if (_detailState.value.translatedDescription != null) {
+            _detailState.update { it.copy(translatedDescription = null) }
+            return
+        }
+
+        viewModelScope.launch {
+            _detailState.update { it.copy(isTranslating = true, translateError = null) }
+            translator.translateToRussian(
+                text = currentBook.description,
+                bookTitle = currentBook.title,
+                bookAuthors = currentBook.authors
+            ).fold(
+                onSuccess = { result ->
+                    _detailState.update { it.copy(isTranslating = false, translatedDescription = result) }
+                },
+                onFailure = { error ->
+                    _detailState.update {
+                        it.copy(isTranslating = false, translateError = error.message ?: "Ошибка перевода")
+                    }
+                }
+            )
+        }
+    }
+
+    fun onShelfQueryChange(q: String) {
+        _shelfQuery.value = q
+    }
+
+    fun onShelfStatusFilterChange(status: ReadingStatus?) {
+        _shelfStatusFilter.value = status
+    }
+
+    fun deleteFromShelf(bookId: String) {
+        viewModelScope.launch { repository.deleteSavedBook(bookId) }
+    }
+
+    fun refreshShelfMetadata(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            _isRefreshingShelf.value = true
+            val res = repository.refreshSavedBooksMetadata()
+            _isRefreshingShelf.value = false
+            res.fold(
+                onSuccess = { onResult("Обновлено книг: $it") },
+                onFailure = { onResult(it.message ?: "Ошибка обновления") }
+            )
+        }
+    }
+
+    // === Управление закладками и текстовыми пометками в читалке ===
+    private val _activeReaderBookId = MutableStateFlow("")
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val activeBookAnnotations = _activeReaderBookId
+        .flatMapLatest { id ->
+            if (id.isBlank()) flowOf(emptyList()) else repository.observeBookAnnotations(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun setActiveReaderBook(bookId: String) {
+        _activeReaderBookId.value = bookId
+    }
+
+    fun toggleBookmark(bookId: String, pageIndex: Int, totalPages: Int, isBookmarked: Boolean) {
+        viewModelScope.launch {
+            repository.togglePageBookmark(bookId, pageIndex, totalPages, isBookmarked)
+        }
+    }
+
+    fun saveTextAnnotation(bookId: String, pageIndex: Int, totalPages: Int, quote: String, comment: String) {
+        if (quote.isBlank() && comment.isBlank()) return
+        viewModelScope.launch {
+            repository.addTextHighlightNote(bookId, pageIndex, totalPages, quote, comment)
+        }
+    }
+
+    fun removeAnnotation(id: Long) {
+        viewModelScope.launch { repository.deleteAnnotation(id) }
+    }
+
+    class Factory(
+        private val repository: BookRepository,
+        private val networkMonitor: NetworkMonitor,
+        private val prefs: SharedPreferences
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            LibnoteViewModel(repository, networkMonitor, prefs) as T
+    }
+}
