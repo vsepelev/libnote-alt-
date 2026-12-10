@@ -2,6 +2,8 @@ package com.college.libnote.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -20,8 +22,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -45,6 +49,7 @@ import com.college.libnote.LibnoteViewModel
 import com.college.libnote.domain.model.ReadingStatus
 import kotlinx.coroutines.launch
 import java.net.URLEncoder
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -58,6 +63,31 @@ fun DetailScreen(
     val context = LocalContext.current
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val coroutineScope = rememberCoroutineScope()
+
+    var isSpeaking by remember { mutableStateOf(false) }
+    var isTtsReady by remember { mutableStateOf(false) }
+    val tts = remember {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                isTtsReady = true
+                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) { isSpeaking = true }
+                    override fun onDone(utteranceId: String?) { isSpeaking = false }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) { isSpeaking = false }
+                })
+            }
+        }
+        engine
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            tts.stop()
+            tts.shutdown()
+        }
+    }
 
     val scrollState = rememberScrollState()
     val coverHeaderHeight = 290.dp
@@ -74,6 +104,8 @@ fun DetailScreen(
     var coverAppeared by remember(book?.id) { mutableStateOf(false) }
     LaunchedEffect(book?.id) {
         if (book != null) {
+            tts.stop()
+            isSpeaking = false
             scrollState.scrollTo(0)
             coverAppeared = true
         }
@@ -259,20 +291,43 @@ fun DetailScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Аннотация", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            if (viewModel.canTranslateCurrentBook()) {
-                                TextButton(
-                                    onClick = viewModel::translateBookDescription,
-                                    enabled = !state.isTranslating
-                                ) {
-                                    Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        when {
-                                            state.isTranslating -> "Перевод..."
-                                            state.translatedDescription != null -> "Показать оригинал"
-                                            else -> "Перевести на русский"
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isTtsReady) {
+                                    IconButton(
+                                        onClick = {
+                                            if (isSpeaking) {
+                                                tts.stop()
+                                                isSpeaking = false
+                                            } else {
+                                                val textToRead = state.translatedDescription ?: book.description
+                                                val hasCyrillic = textToRead.any { it in 'А'..'я' || it == 'ё' || it == 'Ё' }
+                                                tts.language = if (hasCyrillic) Locale("ru", "RU") else Locale.US
+                                                tts.speak(textToRead, TextToSpeech.QUEUE_FLUSH, null, "annotation_tts")
+                                            }
                                         }
-                                    )
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSpeaking) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                            contentDescription = if (isSpeaking) "Остановить озвучку" else "Озвучить аннотацию",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                if (viewModel.canTranslateCurrentBook()) {
+                                    TextButton(
+                                        onClick = viewModel::translateBookDescription,
+                                        enabled = !state.isTranslating
+                                    ) {
+                                        Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            when {
+                                                state.isTranslating -> "Перевод..."
+                                                state.translatedDescription != null -> "Оригинал"
+                                                else -> "Перевести"
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -291,7 +346,7 @@ fun DetailScreen(
                             Text("Темы", style = MaterialTheme.typography.labelLarge)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(book.categories) { cat ->
-                                    SuggestionChip(onClick = {}, label = { Text(cat) })
+                                    SuggestionChip(onClick = {}, label = { Text(LibnoteViewModel.translateGenreToRu(cat)) })
                                 }
                             }
                         }
@@ -319,7 +374,7 @@ fun DetailScreen(
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("Об авторе: ${book.authors}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     val topicsSummary = if (book.categories.isNotEmpty()) {
-                                        "Основные направления публикаций в каталоге: ${book.categories.take(3).joinToString(", ")}."
+                                        "Основные направления публикаций в каталоге: ${book.categories.take(3).joinToString(", ") { LibnoteViewModel.translateGenreToRu(it) }}."
                                     } else {
                                         "Автор представлен в каталоге Google Books."
                                     }

@@ -1,5 +1,6 @@
 package com.college.libnote.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -8,7 +9,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -28,11 +31,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.college.libnote.LibnoteViewModel
+import com.college.libnote.PageCountFilter
+import com.college.libnote.SearchFilterOptions
+import com.college.libnote.SearchSortOrder
 import com.college.libnote.SearchUiState
+import com.college.libnote.YearPeriodFilter
 import com.college.libnote.domain.model.Book
 import java.text.SimpleDateFormat
 import java.util.*
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     viewModel: LibnoteViewModel,
@@ -44,11 +52,12 @@ fun SearchScreen(
     val recommendedBooks by viewModel.recommendedBooks.collectAsState()
     val isLoadingRecommendations by viewModel.isLoadingRecommendations.collectAsState()
     val isAuthorMode by viewModel.isAuthorSearchMode.collectAsState()
-    val selectedGenre by viewModel.selectedGenreFilter.collectAsState()
+    val selectedGenres by viewModel.selectedGenreFilters.collectAsState()
     val similarBookIds by viewModel.similarBookIds.collectAsState()
-    val savedBooks by viewModel.savedBooks.collectAsState()
     val isOnline by viewModel.isOnline.collectAsState()
     val isDarkTheme by viewModel.isDarkTheme.collectAsState()
+    val filters by viewModel.searchFilters.collectAsState()
+    var showFilterPanel by remember { mutableStateOf(false) }
 
     var themeButtonCenter by remember { mutableStateOf(Offset.Zero) }
 
@@ -76,22 +85,22 @@ fun SearchScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (query.isBlank() && selectedGenre == null) {
+        if (query.isBlank() && selectedGenres.isEmpty()) {
             viewModel.refreshRecommendations()
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Libnote", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val statusText = when {
-                    !isOnline -> "Офлайн-режим"
-                    state is SearchUiState.Success && (state as SearchUiState.Success).isStale -> "Кэш устарел (>7 дн.)"
+                    !isOnline -> "Офлайн"
+                    state is SearchUiState.Success && (state as SearchUiState.Success).isStale -> "Кэш >7 дн."
                     else -> "Онлайн"
                 }
                 AssistChip(onClick = {}, label = { Text(statusText) })
@@ -110,89 +119,227 @@ fun SearchScreen(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilterChip(
-                selected = !isAuthorMode,
-                onClick = { viewModel.toggleAuthorSearchMode(false) },
-                label = { Text("Все книги") },
-                leadingIcon = if (!isAuthorMode) {
-                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                } else null
-            )
-            FilterChip(
-                selected = isAuthorMode,
-                onClick = { viewModel.toggleAuthorSearchMode(true) },
-                label = { Text("Поиск по автору") },
-                leadingIcon = {
-                    Icon(Icons.Default.PersonSearch, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-            )
-        }
-
         Spacer(Modifier.height(8.dp))
 
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = !isAuthorMode,
+                onClick = { viewModel.toggleAuthorSearchMode(false) },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                icon = { SegmentedButtonDefaults.Icon(active = !isAuthorMode) }
+            ) {
+                Text("Все книги", maxLines = 1)
+            }
+            SegmentedButton(
+                selected = isAuthorMode,
+                onClick = { viewModel.toggleAuthorSearchMode(true) },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.PersonSearch,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            ) {
+                Text("Поиск по автору", maxLines = 1)
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        val totalBadgeCount = filters.activeCount + selectedGenres.size
         OutlinedTextField(
             value = query,
             onValueChange = viewModel::onSearchQueryChange,
             modifier = Modifier.fillMaxWidth(),
             placeholder = {
-                Text(if (isAuthorMode) "Введите имя автора (например, Достоевский)..." else "Поиск книг, авторов, тем...")
+                Text(
+                    if (isAuthorMode) "Имя автора (например, Достоевский)..." else "Название, автор или тема...",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             },
             leadingIcon = {
-                Icon(if (isAuthorMode) Icons.Default.Person else Icons.Default.Search, null)
+                Icon(if (isAuthorMode) Icons.Default.Person else Icons.Default.Search, contentDescription = null)
             },
             trailingIcon = {
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { viewModel.onSearchQueryChange("") }) {
                             Icon(Icons.Default.Clear, contentDescription = "Очистить")
                         }
                     }
-                    IconButton(onClick = { viewModel.onChipOrSubmitSearch(query) }) {
-                        Icon(Icons.Default.Search, contentDescription = "Найти")
+                    BadgedBox(
+                        badge = {
+                            if (totalBadgeCount > 0) {
+                                Badge { Text("$totalBadgeCount") }
+                            }
+                        },
+                        modifier = Modifier.padding(end = 6.dp)
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = { showFilterPanel = !showFilterPanel },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Фильтры и категории",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(12.dp)
+            shape = RoundedCornerShape(14.dp)
         )
 
-        Spacer(Modifier.height(8.dp))
-
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                FilterChip(
-                    selected = selectedGenre == null,
-                    onClick = { viewModel.selectGenreFilter(null) },
-                    label = { Text("Все жанры") }
-                )
-            }
-            items(genreOptions) { genre ->
-                FilterChip(
-                    selected = selectedGenre.equals(genre, ignoreCase = true),
-                    onClick = { viewModel.selectGenreFilter(genre) },
-                    label = { Text(genre) }
-                )
+        if (selectedGenres.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(selectedGenres.toList()) { genre ->
+                    FilterChip(
+                        selected = true,
+                        onClick = { viewModel.toggleGenreFilter(genre) },
+                        label = { Text(genre) },
+                        trailingIcon = {
+                            Icon(Icons.Default.Close, contentDescription = "Убрать", modifier = Modifier.size(14.dp))
+                        }
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+
+        AnimatedVisibility(visible = showFilterPanel) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(12.dp)
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Фильтры и категории", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        if (totalBadgeCount > 0) {
+                            TextButton(
+                                onClick = {
+                                    viewModel.resetSearchFilters()
+                                    viewModel.toggleGenreFilter(null)
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text("Сбросить ($totalBadgeCount)")
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (selectedGenres.isEmpty()) "Категории (можно выбрать несколько):"
+                        else "Выбрано категорий: ${selectedGenres.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        genreOptions.forEach { genre ->
+                            val isSelected = genre in selectedGenres
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { viewModel.toggleGenreFilter(genre) },
+                                label = { Text(genre, style = MaterialTheme.typography.labelMedium) },
+                                leadingIcon = if (isSelected) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    FilterChip(
+                        selected = filters.onlyReadable,
+                        onClick = { viewModel.updateSearchFilters(filters.copy(onlyReadable = !filters.onlyReadable)) },
+                        label = { Text("Только доступные для чтения онлайн") },
+                        leadingIcon = if (filters.onlyReadable) {
+                            { Icon(Icons.Default.Check, null, Modifier.size(16.dp)) }
+                        } else null
+                    )
+                    Text("Минимальный рейтинг:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf(0.0 to "Любой", 3.5 to "От 3.5 ★", 4.0 to "От 4.0 ★", 4.5 to "От 4.5 ★")) { (rate, title) ->
+                            FilterChip(
+                                selected = filters.minRating == rate,
+                                onClick = { viewModel.updateSearchFilters(filters.copy(minRating = rate)) },
+                                label = { Text(title) }
+                            )
+                        }
+                    }
+                    Text("Объём книги:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(PageCountFilter.entries) { option ->
+                            FilterChip(
+                                selected = filters.pageCount == option,
+                                onClick = { viewModel.updateSearchFilters(filters.copy(pageCount = option)) },
+                                label = { Text(option.label) }
+                            )
+                        }
+                    }
+                    Text("Год издания:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(YearPeriodFilter.entries) { period ->
+                            FilterChip(
+                                selected = filters.yearPeriod == period,
+                                onClick = { viewModel.updateSearchFilters(filters.copy(yearPeriod = period)) },
+                                label = { Text(period.label) }
+                            )
+                        }
+                    }
+                    Text("Сортировка:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(SearchSortOrder.entries) { order ->
+                            FilterChip(
+                                selected = filters.sortOrder == order,
+                                onClick = { viewModel.updateSearchFilters(filters.copy(sortOrder = order)) },
+                                label = { Text(order.label) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
         when (val s = state) {
             SearchUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
             SearchUiState.Empty -> {
-                if (query.isBlank() && selectedGenre == null) {
+                if (query.isBlank() && selectedGenres.isEmpty()) {
                     if (isLoadingRecommendations && recommendedBooks.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
                         }
                     } else if (recommendedBooks.isNotEmpty()) {
+                        val filteredRecommendations = remember(recommendedBooks, filters) {
+                            applyDeepFilters(recommendedBooks, emptySet(), filters)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -204,14 +351,14 @@ fun SearchScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "${recommendedBooks.size} книг",
+                                text = "${filteredRecommendations.size} книг",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Spacer(Modifier.height(8.dp))
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(recommendedBooks, key = { it.id }) { book ->
+                            items(filteredRecommendations, key = { it.id }) { book ->
                                 BookListCard(
                                     book = book,
                                     badgeText = "Рекомендовано",
@@ -222,7 +369,7 @@ fun SearchScreen(
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                "Введите название книги, имя автора или выберите жанр выше",
+                                "Введите название книги, имя автора или выберите жанры в фильтре",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
@@ -247,15 +394,8 @@ fun SearchScreen(
                 Button(onClick = { viewModel.onChipOrSubmitSearch(query) }) { Text("Повторить") }
             }
             is SearchUiState.Success -> {
-                val filteredBooks = remember(s.books, selectedGenre) {
-                    if (selectedGenre == null) s.books
-                    else s.books.filter { book ->
-                        book.categories.any { rawCat ->
-                            val ruCat = LibnoteViewModel.translateGenreToRu(rawCat)
-                            ruCat.equals(selectedGenre, ignoreCase = true) ||
-                                    rawCat.equals(selectedGenre, ignoreCase = true)
-                        }
-                    }.ifEmpty { s.books }
+                val filteredBooks = remember(s.books, selectedGenres, filters) {
+                    applyDeepFilters(s.books, selectedGenres, filters)
                 }
 
                 val dateStr = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(s.lastUpdatedMillis))
@@ -339,5 +479,50 @@ private fun BookListCard(
                 }
             }
         }
+    }
+}
+
+private fun applyDeepFilters(
+    books: List<Book>,
+    selectedGenres: Set<String>,
+    filters: SearchFilterOptions
+): List<Book> {
+    val filtered = books.filter { book ->
+        val matchesGenre = selectedGenres.isEmpty() || book.categories.any { raw ->
+            val ru = LibnoteViewModel.translateGenreToRu(raw)
+            selectedGenres.any { sel ->
+                ru.equals(sel, ignoreCase = true) || raw.equals(sel, ignoreCase = true)
+            }
+        }
+        val matchesReadable = !filters.onlyReadable ||
+                book.isPublicDomain || book.viewability == "ALL_PAGES" || book.viewability == "PARTIAL"
+        val matchesRating = filters.minRating <= 0.0 || (book.averageRating ?: 0.0) >= filters.minRating
+        val pages = book.pageCount
+        val matchesPages = when (filters.pageCount) {
+            PageCountFilter.ANY -> true
+            PageCountFilter.SHORT -> pages != null && pages < 200
+            PageCountFilter.MEDIUM -> pages != null && pages in 200..500
+            PageCountFilter.LONG -> pages != null && pages > 500
+        }
+        val yearInt = book.publishedYear.trim().take(4).toIntOrNull()
+        val matchesYear = when (filters.yearPeriod) {
+            YearPeriodFilter.ANY -> true
+            YearPeriodFilter.CLASSIC -> yearInt != null && yearInt < 2000
+            YearPeriodFilter.MODERN -> yearInt != null && yearInt in 2000..2019
+            YearPeriodFilter.RECENT -> yearInt != null && yearInt >= 2020
+        }
+        matchesGenre && matchesReadable && matchesRating && matchesPages && matchesYear
+    }
+
+    val resultList = if (filtered.isEmpty() && selectedGenres.isNotEmpty() && filters.activeCount == 0) {
+        books
+    } else {
+        filtered
+    }
+
+    return when (filters.sortOrder) {
+        SearchSortOrder.SMART -> resultList
+        SearchSortOrder.RATING_DESC -> resultList.sortedByDescending { it.averageRating ?: 0.0 }
+        SearchSortOrder.YEAR_DESC -> resultList.sortedByDescending { it.publishedYear.trim().take(4).toIntOrNull() ?: 0 }
     }
 }
