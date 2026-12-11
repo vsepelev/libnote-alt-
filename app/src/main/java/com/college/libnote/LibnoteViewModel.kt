@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.college.libnote.data.repository.BookRepository
+import com.college.libnote.data.repository.PopularBookItem
 import com.college.libnote.data.repository.SearchResult
 import com.college.libnote.domain.model.Book
 import com.college.libnote.domain.model.ReadingStatus
@@ -13,6 +14,7 @@ import com.college.libnote.util.BookTranslator
 import com.college.libnote.util.ContentFilter
 import com.college.libnote.util.NetworkMonitor
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -41,7 +43,13 @@ data class DetailUiState(
     val saveMessage: String? = null,
     val isTranslating: Boolean = false,
     val translatedDescription: String? = null,
-    val translateError: String? = null
+    val translateError: String? = null,
+    val storeAvailability: com.college.libnote.util.StoreAvailabilityResult =
+        com.college.libnote.util.StoreAvailabilityResult(),
+    val ratingsBundle: com.college.libnote.util.BookRatingsBundle =
+        com.college.libnote.util.BookRatingsBundle(),
+    val forumDiscussions: com.college.libnote.util.ForumDiscussionResult =
+        com.college.libnote.util.ForumDiscussionResult()
 )
 
 enum class PageCountFilter(val label: String) {
@@ -62,6 +70,20 @@ enum class SearchSortOrder(val label: String) {
     SMART("По похожести и релевантности"),
     RATING_DESC("По рейтингу Google Books"),
     YEAR_DESC("Сначала новые")
+}
+
+enum class PopularPeriod(val label: String) {
+    WEEK("За неделю"),
+    MONTH("За месяц"),
+    YEAR("За год"),
+    ALL_TIME("За всё время")
+}
+
+enum class PopularSource(val code: String, val label: String) {
+    ALL("ALL", "Все источники"),
+    CHITAI("CHITAI", "Читай-город"),
+    LIVELIB("LIVELIB", "LiveLib"),
+    GOOGLE("GOOGLE", "Google Books")
 }
 
 data class SearchFilterOptions(
@@ -140,6 +162,27 @@ class LibnoteViewModel(
     private val _isLoadingRecommendations = MutableStateFlow(false)
     val isLoadingRecommendations: StateFlow<Boolean> = _isLoadingRecommendations.asStateFlow()
 
+    private val _popularPeriod = MutableStateFlow(PopularPeriod.WEEK)
+    val popularPeriod: StateFlow<PopularPeriod> = _popularPeriod.asStateFlow()
+
+    private val _popularSource = MutableStateFlow(PopularSource.ALL)
+    val popularSource: StateFlow<PopularSource> = _popularSource.asStateFlow()
+
+    private val _popularCategories = MutableStateFlow<Set<String>>(emptySet())
+    val popularCategories: StateFlow<Set<String>> = _popularCategories.asStateFlow()
+
+    private val _popularBooks = MutableStateFlow<List<PopularBookItem>>(emptyList())
+    val popularBooks: StateFlow<List<PopularBookItem>> = _popularBooks.asStateFlow()
+
+    private val _isLoadingPopular = MutableStateFlow(false)
+    val isLoadingPopular: StateFlow<Boolean> = _isLoadingPopular.asStateFlow()
+
+    private val _upcomingBooks = MutableStateFlow<List<PopularBookItem>>(emptyList())
+    val upcomingBooks: StateFlow<List<PopularBookItem>> = _upcomingBooks.asStateFlow()
+
+    private val _isLoadingUpcoming = MutableStateFlow(false)
+    val isLoadingUpcoming: StateFlow<Boolean> = _isLoadingUpcoming.asStateFlow()
+
     private val _detailState = MutableStateFlow(DetailUiState())
     val detailState: StateFlow<DetailUiState> = _detailState.asStateFlow()
 
@@ -164,21 +207,93 @@ class LibnoteViewModel(
     private val _searchFilters = MutableStateFlow(SearchFilterOptions())
     val searchFilters: StateFlow<SearchFilterOptions> = _searchFilters.asStateFlow()
 
+    fun selectPopularPeriod(period: PopularPeriod) {
+        _popularPeriod.value = period
+        loadPopularBooks()
+    }
+
+    fun selectPopularSource(source: PopularSource) {
+        _popularSource.value = source
+        loadPopularBooks()
+    }
+
+    fun togglePopularCategory(category: String?) {
+        if (category == null) {
+            _popularCategories.value = emptySet()
+        } else {
+            val current = _popularCategories.value
+            _popularCategories.value = if (category in current) current - category else current + category
+        }
+        loadPopularBooks()
+    }
+
+    fun loadPopularBooks() {
+        viewModelScope.launch {
+            _isLoadingPopular.value = true
+            _popularBooks.value = repository.getPopularBooks(
+                periodCode = _popularPeriod.value.name,
+                sourceCode = _popularSource.value.code,
+                categoriesRu = _popularCategories.value
+            )
+            _isLoadingPopular.value = false
+        }
+    }
+
+    fun loadUpcomingBooks() {
+        viewModelScope.launch {
+            _isLoadingUpcoming.value = true
+            _upcomingBooks.value = repository.getUpcomingBooks()
+            _isLoadingUpcoming.value = false
+        }
+    }
+
+    private val _translatedUpcomingMap = MutableStateFlow<Map<String, String>>(emptyMap())
+    val translatedUpcomingMap: StateFlow<Map<String, String>> = _translatedUpcomingMap.asStateFlow()
+
+    private val _showTranslatedUpcoming = MutableStateFlow(false)
+    val showTranslatedUpcoming: StateFlow<Boolean> = _showTranslatedUpcoming.asStateFlow()
+
+    private val _isTranslatingUpcoming = MutableStateFlow(false)
+    val isTranslatingUpcoming: StateFlow<Boolean> = _isTranslatingUpcoming.asStateFlow()
+
+    fun toggleUpcomingTranslation() {
+        val nextShow = !_showTranslatedUpcoming.value
+        _showTranslatedUpcoming.value = nextShow
+        if (!nextShow) return
+        val booksToTranslate = _upcomingBooks.value
+            .map { it.book }
+            .filter { book ->
+                book.id !in _translatedUpcomingMap.value && translator.needsTranslation(book.description)
+            }
+        if (booksToTranslate.isEmpty()) return
+        viewModelScope.launch {
+            _isTranslatingUpcoming.value = true
+            val updatedMap = _translatedUpcomingMap.value.toMutableMap()
+            for (book in booksToTranslate) {
+                translator.translateToRussian(
+                    text = book.description,
+                    bookTitle = book.title,
+                    bookAuthors = book.authors
+                ).onSuccess { translated ->
+                    updatedMap[book.id] = translated
+                    _translatedUpcomingMap.value = updatedMap.toMap()
+                }
+            }
+            _isTranslatingUpcoming.value = false
+        }
+    }
     fun updateSearchFilters(newFilters: SearchFilterOptions) {
         _searchFilters.value = newFilters
     }
-
     fun resetSearchFilters() {
         _searchFilters.value = SearchFilterOptions()
     }
-
     fun toggleAuthorSearchMode(enabled: Boolean) {
         _isAuthorSearchMode.value = enabled
         if (_searchQuery.value.isNotBlank()) {
             onChipOrSubmitSearch(_searchQuery.value)
         }
     }
-
     fun toggleGenreFilter(genre: String?) {
         if (genre == null) {
             _selectedGenreFilters.value = emptySet()
@@ -186,7 +301,6 @@ class LibnoteViewModel(
             val current = _selectedGenreFilters.value
             _selectedGenreFilters.value = if (genre in current) current - genre else current + genre
         }
-
         val selected = _selectedGenreFilters.value
         if (_searchQuery.value.isBlank() && selected.isNotEmpty()) {
             viewModelScope.launch {
@@ -279,7 +393,6 @@ class LibnoteViewModel(
                 )
                 return@launch
             }
-
             _searchState.value = SearchUiState.Loading
             _searchState.value = when (val res = repository.searchBooks(query, authorOnly = _isAuthorSearchMode.value)) {
                 is SearchResult.Success -> {
@@ -301,15 +414,45 @@ class LibnoteViewModel(
             _detailState.value = DetailUiState(isLoading = true)
             val bundle = repository.getBookDetails(bookId)
             val alreadySaved = savedBooks.value.any { it.book.id == bookId }
+            val loadedBook = bundle.book
             _detailState.value = DetailUiState(
                 isLoading = false,
-                book = bundle.book,
+                book = loadedBook,
                 otherBooksByAuthor = bundle.otherBooksByAuthor,
                 noteText = bundle.note,
                 readingStatus = bundle.status,
                 userRating = bundle.userRating,
-                isSaved = alreadySaved
+                isSaved = alreadySaved,
+                storeAvailability = com.college.libnote.util.StoreAvailabilityResult(isChecking = loadedBook != null),
+                ratingsBundle = com.college.libnote.util.BookRatingsBundle(isLoading = loadedBook != null),
+                forumDiscussions = com.college.libnote.util.ForumDiscussionResult(isChecking = loadedBook != null)
             )
+            if (loadedBook != null) {
+                val availabilityDeferred = async {
+                    com.college.libnote.util.StoreAvailabilityChecker
+                        .checkAllStores(loadedBook.title, loadedBook.authors)
+                }
+                val ratingsDeferred = async {
+                    com.college.libnote.util.BookRatingsFetcher
+                        .fetchAllRatings(
+                            title = loadedBook.title,
+                            authors = loadedBook.authors,
+                            googleRating = loadedBook.averageRating,
+                            isbn = loadedBook.isbn
+                        )
+                }
+                val forumDeferred = async {
+                    com.college.libnote.util.ForumAvailabilityChecker
+                        .checkBookDiscussions(loadedBook.title, loadedBook.authors)
+                }
+                _detailState.update {
+                    it.copy(
+                        storeAvailability = availabilityDeferred.await(),
+                        ratingsBundle = ratingsDeferred.await(),
+                        forumDiscussions = forumDeferred.await()
+                    )
+                }
+            }
         }
     }
 
@@ -320,7 +463,6 @@ class LibnoteViewModel(
     fun onReadingStatusChanged(clickedStatus: ReadingStatus) {
         val nextStatus = if (_detailState.value.readingStatus == clickedStatus) null else clickedStatus
         _detailState.update { it.copy(readingStatus = nextStatus, saveMessage = null) }
-
         val currentBook = _detailState.value.book ?: return
         if (_detailState.value.isSaved) {
             viewModelScope.launch {
@@ -387,7 +529,6 @@ class LibnoteViewModel(
             _detailState.update { it.copy(translatedDescription = null) }
             return
         }
-
         viewModelScope.launch {
             _detailState.update { it.copy(isTranslating = true, translateError = null) }
             translator.translateToRussian(
@@ -435,35 +576,29 @@ class LibnoteViewModel(
     }
 
     private val _activeReaderBookId = MutableStateFlow("")
-
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val activeBookAnnotations = _activeReaderBookId
         .flatMapLatest { id ->
             if (id.isBlank()) flowOf(emptyList()) else repository.observeBookAnnotations(id)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     fun setActiveReaderBook(bookId: String) {
         _activeReaderBookId.value = bookId
     }
-
     fun toggleBookmark(bookId: String, pageIndex: Int, totalPages: Int, isBookmarked: Boolean) {
         viewModelScope.launch {
             repository.togglePageBookmark(bookId, pageIndex, totalPages, isBookmarked)
         }
     }
-
     fun saveTextAnnotation(bookId: String, pageIndex: Int, totalPages: Int, quote: String, comment: String) {
         if (quote.isBlank() && comment.isBlank()) return
         viewModelScope.launch {
             repository.addTextHighlightNote(bookId, pageIndex, totalPages, quote, comment)
         }
     }
-
     fun removeAnnotation(id: Long) {
         viewModelScope.launch { repository.deleteAnnotation(id) }
     }
-
     class Factory(
         private val repository: BookRepository,
         private val networkMonitor: NetworkMonitor,

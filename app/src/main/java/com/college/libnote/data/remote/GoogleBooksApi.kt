@@ -8,8 +8,8 @@ interface GoogleBooksApi {
     @GET("volumes")
     suspend fun searchVolumes(
         @Query("q") query: String,
-        @Query("langRestrict") langRestrict: String = "ru",
         @Query("maxResults") maxResults: Int = 20,
+        @Query("orderBy") orderBy: String? = null,
         @Query("key") apiKey: String
     ): VolumesResponseDto
 

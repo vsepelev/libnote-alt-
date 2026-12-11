@@ -23,9 +23,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -47,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.college.libnote.LibnoteViewModel
 import com.college.libnote.domain.model.ReadingStatus
+import com.college.libnote.util.ExternalRatingItem
 import kotlinx.coroutines.launch
 import java.net.URLEncoder
 import java.util.Locale
@@ -154,14 +158,25 @@ fun DetailScreen(
         }
     ) { pad ->
         if (state.isLoading) {
-            Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(pad),
+                contentAlignment = Alignment.Center
+            ) {
                 CircularProgressIndicator()
             }
             return@Scaffold
         }
 
         if (book == null) {
-            Box(Modifier.fillMaxSize().padding(pad).padding(16.dp), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(pad)
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
                     "Книга недоступна или её показ ограничен в соответствии с законодательством РФ.",
                     textAlign = TextAlign.Center
@@ -238,13 +253,12 @@ fun DetailScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = book.authors,
+                                    text = book.authors,
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.primary,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )
-
                         Spacer(Modifier.height(12.dp))
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -264,12 +278,79 @@ fun DetailScreen(
                                 book.isbn?.let {
                                     Text("ISBN: $it", style = MaterialTheme.typography.bodySmall)
                                 }
-                                book.averageRating?.let {
-                                    Text("Рейтинг Google Books: ★ $it / 5", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Рейтинги на площадках",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (state.ratingsBundle.isLoading) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Загружаем оценки читателей...", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                } else {
+                                    val ratingItems = state.ratingsBundle.items.ifEmpty {
+                                        listOf(ExternalRatingItem("Google Books", book.averageRating, 5))
+                                    }
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(ratingItems) { item ->
+                                            val isPrimary = item.sourceName == "Google Books"
+                                            Surface(
+                                                color = if (isPrimary)
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                else
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally
+                                                ) {
+                                                    Text(
+                                                        text = item.sourceName,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (isPrimary)
+                                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                                        else
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Text(
+                                                        text = item.ratingValue?.let { "★ $it / ${item.maxScale}" } ?: "Нет оценок",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (item.ratingValue != null)
+                                                            Color(0xFFFFB300)
+                                                        else
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    item.votesCount?.let { votes ->
+                                                        Text(
+                                                            text = "$votes оценок",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
-
                         val canRead = book.isPublicDomain || book.viewability == "ALL_PAGES" || book.viewability == "PARTIAL"
                         if (canRead) {
                             Spacer(Modifier.height(14.dp))
@@ -283,7 +364,6 @@ fun DetailScreen(
                                 Text("Читать книгу (Общественное достояние)")
                             }
                         }
-
                         Spacer(Modifier.height(14.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -340,7 +420,6 @@ fun DetailScreen(
                             Spacer(Modifier.height(4.dp))
                             Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
-
                         if (book.categories.isNotEmpty()) {
                             Spacer(Modifier.height(14.dp))
                             Text("Темы", style = MaterialTheme.typography.labelLarge)
@@ -354,16 +433,237 @@ fun DetailScreen(
                         Spacer(Modifier.height(14.dp))
                         Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Где найти или приобрести книгу", style = MaterialTheme.typography.labelLarge)
-                                OutlinedButton(
-                                    onClick = {
-                                        val q = URLEncoder.encode("${book.title} ${book.authors}", "UTF-8")
-                                        val yandexHost = listOf("yandex", "ru").joinToString(".")
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://$yandexHost/search/?text=$q+книга")))
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
+                                Text(
+                                    "Наличие в магазинах и покупка",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+
+                                val availability = state.storeAvailability
+                                val encodedBookQuery = remember(book.id) {
+                                    val cleanAuthor = book.authors.split(",").firstOrNull()?.takeIf { it != "Автор не указан" } ?: ""
+                                    val fullQuery = listOf(book.title, cleanAuthor).filter { it.isNotBlank() }.joinToString(" ")
+                                    URLEncoder.encode(fullQuery, "UTF-8")
+                                }
+
+                                fun openExternalUrl(rawUrl: String) {
+                                    val fixedUrl = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+                                        rawUrl
+                                    } else {
+                                        "https://$rawUrl"
+                                    }
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fixedUrl)))
+                                    } catch (_: Exception) { }
+                                }
+
+                                if (availability.isChecking) {
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "Проверяем наличие в Читай-городе, МДК и Буквоеде...",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = availability.statusText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (availability.hasAnyAvailable)
+                                            MaterialTheme.colorScheme.primary
+                                        else
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    availability.offers.forEach { offer ->
+                                        Surface(
+                                            color = if (offer.isAvailable)
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                            else
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = offer.storeName,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    Text(
+                                                        text = if (offer.isAvailable) {
+                                                            "В наличии" + (offer.priceText?.let { " • $it" } ?: "")
+                                                        } else {
+                                                            "Нет в наличии"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (offer.isAvailable)
+                                                            MaterialTheme.colorScheme.primary
+                                                        else
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    IconButton(
+                                                        onClick = { openExternalUrl(offer.productUrl) }
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Storefront,
+                                                            contentDescription = "Открыть сайт ${offer.storeName}"
+                                                        )
+                                                    }
+                                                    if (offer.isAvailable) {
+                                                        FilledTonalIconButton(
+                                                            onClick = {
+                                                                val mapQuery = URLEncoder.encode(offer.mapQueryName, "UTF-8")
+                                                                val yandexMapsHost = listOf("yandex", "ru").joinToString(".")
+                                                                try {
+                                                                    val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$mapQuery"))
+                                                                    context.startActivity(geoIntent)
+                                                                } catch (_: Exception) {
+                                                                    openExternalUrl("https://$yandexMapsHost/maps/?text=$mapQuery")
+                                                                }
+                                                            }
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Directions,
+                                                                contentDescription = "Маршрут до ${offer.storeName}"
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                Text("Заказать онлайн:", style = MaterialTheme.typography.labelMedium)
+
+                                val ozonHost = listOf("www", "ozon", "ru").joinToString(".")
+                                val labirintHost = listOf("www", "labirint", "ru").joinToString(".")
+                                val litresHost = listOf("www", "litres", "ru").joinToString(".")
+                                val marketHost = listOf("market", "yandex", "ru").joinToString(".")
+
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    item {
+                                        OutlinedButton(
+                                            onClick = {
+                                                openExternalUrl("https://$ozonHost/search/?text=$encodedBookQuery&from_global=true")
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Ozon")
+                                        }
+                                    }
+                                    item {
+                                        OutlinedButton(
+                                            onClick = {
+                                                openExternalUrl("https://$labirintHost/search/$encodedBookQuery/")
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Лабиринт")
+                                        }
+                                    }
+                                    item {
+                                        OutlinedButton(
+                                            onClick = {
+                                                openExternalUrl("https://$litresHost/search/?q=$encodedBookQuery")
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Литрес")
+                                        }
+                                    }
+                                    item {
+                                        OutlinedButton(
+                                            onClick = {
+                                                openExternalUrl("https://$marketHost/search?text=$encodedBookQuery")
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Яндекс Маркет")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text("Найти книгу в библиотеках и магазинах")
+                                    Icon(
+                                        imageVector = Icons.Default.Forum,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        "Обсуждения и отзывы читателей",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                val forumState = state.forumDiscussions
+                                when {
+                                    forumState.isChecking -> {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                "Проверяем наличие обсуждений книги...",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                    forumState.hasDiscussions && forumState.directDiscussionUrl != null -> {
+                                        Text(
+                                            text = "Найдены отзывы и обсуждения (${forumState.sourceName})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        FilledTonalButton(
+                                            onClick = {
+                                                try {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(forumState.directDiscussionUrl))
+                                                    )
+                                                } catch (_: Exception) { }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) { Icon(
+                                                imageVector = Icons.Default.Forum,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Перейти к обсуждению (${forumState.sourceName})")
+                                        }
+                                    }
+                                    else -> {
+                                        Text(
+                                            text = "Обсуждения и форумы по этой книге пока не найдены",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }

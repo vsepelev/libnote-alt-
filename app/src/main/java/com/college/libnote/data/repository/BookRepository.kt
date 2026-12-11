@@ -29,6 +29,12 @@ sealed interface SearchResult {
     data class Error(val message: String) : SearchResult
 }
 
+data class PopularBookItem(
+    val book: Book,
+    val sourceBadge: String,
+    val popularityScore: Int = 0
+)
+
 data class BookDetailBundle(
     val book: Book?,
     val note: String,
@@ -159,11 +165,232 @@ class BookRepository(
         }
     }
 
+    suspend fun getPopularBooks(
+        periodCode: String,
+        sourceCode: String = "ALL", // "ALL", "CHITAI", "LIVELIB", "GOOGLE"
+        categoriesRu: Set<String> = emptySet()
+    ): List<PopularBookItem> {
+        val catsKey = if (categoriesRu.isEmpty()) "all" else categoriesRu.sorted().joinToString("_")
+        val cacheKey = "pop_${periodCode}_${sourceCode}_$catsKey"
+
+        if (!networkMonitor.isOnline()) {
+            val cached = dao.getCachedSearch(cacheKey)
+            return cached.map { it.toDomain() }
+                .filter { ContentFilter.isBookAllowedLocal(it) }
+                .mapIndexed { idx, b -> PopularBookItem(b, "Из кэша", (90 - idx * 3).coerceAtLeast(40)) }
+        }
+
+        return try {
+            // Карта для объединения баллов одной и той же книги из разных источников и категорий
+            val bookScores = mutableMapOf<String, MutableList<Pair<String, Int>>>()
+            val bookObjects = mutableMapOf<String, Book>()
+
+            fun registerCandidate(book: Book, sourceLabel: String, baseRankScore: Int) {
+                val key = book.title.trim().lowercase()
+                if (key.isBlank() || !ContentFilter.isBookAllowedLocal(book)) return
+
+                // Проверка соответствия выбранным категориям (если выбраны)
+                val matchedGenresCount = if (categoriesRu.isEmpty()) {
+                    1
+                } else {
+                    book.categories.count { raw ->
+                        val ru = com.college.libnote.LibnoteViewModel.translateGenreToRu(raw)
+                        categoriesRu.any { sel -> ru.equals(sel, ignoreCase = true) || raw.equals(sel, ignoreCase = true) }
+                    }
+                }
+                if (categoriesRu.isNotEmpty() && matchedGenresCount == 0) return
+
+                // Нормализация баллов:
+                // 1) Позиция в источнике (baseRankScore: 15..45)
+                // 2) Оценка читателей (до 20 баллов)
+                // 3) Бонус за мульти-категорийность (+8 за каждый совпавший жанр)
+                // 4) Бонус за свежесть издания (+5 для 2025-2026 гг.)
+                val ratingPoints = ((book.averageRating ?: 3.8) * 4.0).toInt().coerceIn(0, 20)
+                val genreBonus = if (categoriesRu.size > 1) matchedGenresCount * 8 else 0
+                val yearInt = book.publishedYear.trim().take(4).toIntOrNull() ?: 0
+                val freshnessBonus = if (yearInt >= 2025) 5 else 0
+
+                val totalEntryScore = baseRankScore + ratingPoints + genreBonus + freshnessBonus
+                bookObjects.putIfAbsent(key, book)
+                bookScores.getOrPut(key) { mutableListOf() }.add(sourceLabel to totalEntryScore)
+            }
+
+            // 1. Реальные топы с выбранных сайтов (Читай-город / LiveLib)
+            if (sourceCode != "GOOGLE") {
+                val realTopTitles = com.college.libnote.util.PopularBooksFetcher
+                    .fetchTopBookTitles(periodCode, sourceCode)
+
+                realTopTitles.take(12).forEachIndexed { index, entry ->
+                    try {
+                        val res = api.searchVolumes(
+                            query = "\"${entry.title}\"",
+                            maxResults = 3,
+                            apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                        )
+                        val allowed = ContentFilter.filterSearchResults(entry.title, res.items).getOrNull().orEmpty()
+                        val bestMatch = allowed.map { it.toDomain() }
+                            .sortedByDescending { (if (it.thumbnailUrl != null) 2 else 0) + (if (it.averageRating != null) 1 else 0) }
+                            .firstOrNull()
+
+                        if (bestMatch != null) {
+                            // 1-е место в чарте = 45 баллов, далее -2.5 за позицию
+                            val rankPoints = (45 - index * 2.5).toInt().coerceAtLeast(18)
+                            registerCandidate(bestMatch, "Топ ${entry.sourceName}", rankPoints)
+                        }
+                    } catch (_: Exception) { }
+                }
+            }
+
+            // 2. Поиск по каждой выбранной категории в Google Books API (чтобы все выбранные категории участвовали честно)
+            if (sourceCode == "ALL" || sourceCode == "GOOGLE" || bookObjects.size < 10) {
+                val baseQuery = when (periodCode) {
+                    "WEEK" -> "новинки книг бестселлеры 2026"
+                    "MONTH" -> "бестселлеры 2026"
+                    "YEAR" -> "лучшие книги 2025 2026"
+                    else -> "мировая классика бестселлеры"
+                }
+                val orderParam = if (periodCode == "WEEK" || periodCode == "MONTH") "newest" else "relevance"
+                val queriesToRun = if (categoriesRu.isEmpty()) {
+                    listOf(baseQuery)
+                } else {
+                    categoriesRu.map { cat -> "$cat $baseQuery" }
+                }
+
+                for (q in queriesToRun) {
+                    try {
+                        val response = api.searchVolumes(
+                            query = q,
+                            maxResults = 15,
+                            orderBy = orderParam,
+                            apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                        )
+                        val allowedDtos = ContentFilter.filterSearchResults(q, response.items).getOrNull().orEmpty()
+                        val books = allowedDtos.map { it.toDomain() }
+                            .filter { book ->
+                                val year = book.publishedYear.trim().take(4).toIntOrNull() ?: 0
+                                when (periodCode) {
+                                    "WEEK", "MONTH" -> year >= 2024 || year == 0
+                                    "YEAR" -> year >= 2023 || year == 0
+                                    else -> true
+                                }
+                            }
+
+                        books.forEachIndexed { idx, book ->
+                            val rankPoints = (35 - idx * 1.5).toInt().coerceAtLeast(12)
+                            registerCandidate(book, "Google Books", rankPoints)
+                        }
+                    } catch (_: Exception) { }
+                }
+            }
+
+            // 3. Итоговое ранжирование и нормализация индекса популярности (до 100)
+            val finalRanked = bookObjects.map { (key, book) ->
+                val entries = bookScores[key].orEmpty()
+                val maxSingleScore = entries.maxOfOrNull { it.second } ?: 30
+                val distinctSources = entries.map { it.first }.distinct()
+                // Кросс-источниковый бонус (+15 баллов, если книга в топе сразу нескольких сайтов)
+                val crossSourceBonus = if (distinctSources.size > 1) (distinctSources.size - 1) * 15 else 0
+                val coverBonus = if (book.thumbnailUrl != null) 5 else 0
+
+                val finalScore = (maxSingleScore + crossSourceBonus + coverBonus).coerceIn(25, 99)
+                val badge = if (distinctSources.size > 1) {
+                    distinctSources.joinToString(" + ")
+                } else {
+                    distinctSources.firstOrNull() ?: "Рейтинг"
+                }
+                PopularBookItem(book = book, sourceBadge = badge, popularityScore = finalScore)
+            }
+                .sortedByDescending { it.popularityScore }
+                .take(25)
+
+            if (finalRanked.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                dao.clearCacheForQuery(cacheKey)
+                dao.upsertCachedBooks(finalRanked.map { it.book.toCachedEntity(cacheKey, now) })
+            }
+            finalRanked
+        } catch (_: Exception) {
+            dao.getCachedSearch(cacheKey)
+                .map { it.toDomain() }
+                .filter { ContentFilter.isBookAllowedLocal(it) }
+                .mapIndexed { idx, b -> PopularBookItem(b, "Из кэша", (85 - idx * 3).coerceAtLeast(40)) }
+        }
+    }
+
     /**
-     * Сортирует любой список книг так, чтобы первыми сверху шли книги,
-     * похожие по тематике (жанрам) и авторам на сохранённые книги на полке.
-     * Возвращает пару (Book, isSimilarToShelf).
+     * Загружает книги, которые готовятся к выходу в будущем (предзаказы и анонсы на 2027 год).
      */
+    suspend fun getUpcomingBooks(): List<PopularBookItem> {
+        val cacheKey = "upcoming_future_books"
+        if (!networkMonitor.isOnline()) {
+            return dao.getCachedSearch(cacheKey)
+                .map { it.toDomain() }
+                .filter { ContentFilter.isBookAllowedLocal(it) }
+                .map { PopularBookItem(it, "Ожидается выход") }
+        }
+
+        return try {
+            val resultItems = mutableListOf<PopularBookItem>()
+            val seenTitles = mutableSetOf<String>()
+
+            // 1. Предзаказы и ожидаемые книги из каталогов
+            val upcomingTitles = com.college.libnote.util.PopularBooksFetcher.fetchUpcomingBookTitles()
+            for (entry in upcomingTitles.take(8)) {
+                try {
+                    val res = api.searchVolumes(
+                        query = "\"${entry.title}\"",
+                        maxResults = 3,
+                        apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                    )
+                    val allowed = ContentFilter.filterSearchResults(entry.title, res.items).getOrNull().orEmpty()
+                    val best = allowed.map { it.toDomain() }.firstOrNull()
+                    if (best != null && seenTitles.add(best.title.trim().lowercase())) {
+                        resultItems.add(PopularBookItem(best, entry.sourceName))
+                    }
+                } catch (_: Exception) { }
+            }
+
+            // 2. Анонсы и издания будущего года (2027) в Google Books API
+            val queries = listOf("книги 2027 предзаказ новинки", "forthcoming books 2027")
+            for (q in queries) {
+                if (resultItems.size >= 20) break
+                try {
+                    val response = api.searchVolumes(
+                        query = q,
+                        maxResults = 15,
+                        orderBy = "newest",
+                        apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                    )
+                    val allowed = ContentFilter.filterSearchResults(q, response.items).getOrNull().orEmpty()
+                    val futureBooks = allowed.map { it.toDomain() }
+                        .sortedByDescending { it.publishedYear.trim().take(4).toIntOrNull() ?: 0 }
+
+                    for (book in futureBooks) {
+                        if (resultItems.size >= 20) break
+                        if (seenTitles.add(book.title.trim().lowercase())) {
+                            val yearInt = book.publishedYear.trim().take(4).toIntOrNull() ?: 0
+                            val label = if (yearInt >= 2027) "Выход в $yearInt г." else "Скоро в продаже"
+                            resultItems.add(PopularBookItem(book, label))
+                        }
+                    }
+                } catch (_: Exception) { }
+            }
+
+            if (resultItems.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                dao.clearCacheForQuery(cacheKey)
+                dao.upsertCachedBooks(resultItems.map { it.book.toCachedEntity(cacheKey, now) })
+            }
+            resultItems
+        } catch (_: Exception) {
+            dao.getCachedSearch(cacheKey)
+                .map { it.toDomain() }
+                .filter { ContentFilter.isBookAllowedLocal(it) }
+                .map { PopularBookItem(it, "Ожидается выход") }
+        }
+    }
+
+
     suspend fun rankBooksByShelfSimilarity(books: List<Book>): List<Pair<Book, Boolean>> {
         val savedEntities = dao.getAllSavedBooksOnce()
         if (savedEntities.isEmpty()) return books.map { it to false }
@@ -178,7 +405,6 @@ class BookRepository(
                 entity.authors.split(",").map { it.trim().lowercase() }.forEach { dislikedAuthors.add(it) }
                 continue
             }
-            // Вес: оценка 5 -> +3, оценка 4 -> +2, просто на полке без оценки -> +1
             val weight = when (rating) {
                 5 -> 3
                 4 -> 2
@@ -217,7 +443,6 @@ class BookRepository(
             .sortedByDescending { it.second }
             .map { it.first to it.third }
     }
-
     suspend fun getRecommendedBooks(): List<Book> {
         val ratedEntities = dao.getRatedBooksOnce()
         if (ratedEntities.isEmpty()) return emptyList()
@@ -270,16 +495,16 @@ class BookRepository(
         }
 
         val topAuthors = authorScores.entries
-            .filter { it.key !in dislikedAuthors && it.value > 0 }
-            .sortedByDescending { it.value }
+            .filter { (key, score) -> key !in dislikedAuthors && score > 0 }
+            .sortedByDescending { (_, score) -> score }
             .take(3)
-            .mapNotNull { authorDisplayNames[it.key] }
+            .mapNotNull { (key, _) -> authorDisplayNames[key] }
 
         val topGenres = genreScores.entries
-            .filter { it.value > 0 }
-            .sortedByDescending { it.value }
+            .filter { (_, score) -> score > 0 }
+            .sortedByDescending { (_, score) -> score }
             .take(3)
-            .mapNotNull { genreDisplayNames[it.key] }
+            .mapNotNull { (key, _) -> genreDisplayNames[key] }
 
         if (!networkMonitor.isOnline()) return emptyList()
 
@@ -321,17 +546,18 @@ class BookRepository(
                 val hasDislikedAuthor = book.authorsList.any { it.trim().lowercase() in dislikedAuthors }
                 !isAlreadyRated && !hasDislikedAuthor && ContentFilter.isBookAllowedLocal(book)
             }
-            .groupBy { it.first.id }
+            .groupBy { (book, _) -> book.id }
             .map { (_, pairs) ->
                 val book = pairs.first().first
-                val totalScore = pairs.sumOf { it.second }
+                val totalScore = pairs.sumOf { (_, score) -> score }
                 book to totalScore
             }
-            .sortedByDescending { it.second }
-            .map { it.first }
+            .sortedByDescending { (_, totalScore) -> totalScore }
+            .map { (book, _) -> book }
             .distinctBy { it.title.trim().lowercase() }
             .take(15)
     }
+
     suspend fun getBookDetails(bookId: String): BookDetailBundle {
         val saved = dao.getSavedBookById(bookId)
         val initialNote = saved?.userNote ?: ""
@@ -455,7 +681,7 @@ class BookRepository(
                     pageCount = book.pageCount,
                     isbn = book.isbn,
                     averageRating = book.averageRating,
-                    description = book.description,
+                            description = book.description,
                     categoriesSerialized = book.categories.joinToString("|"),
                     thumbnailUrl = book.thumbnailUrl,
                     isPublicDomain = book.isPublicDomain,
@@ -472,7 +698,6 @@ class BookRepository(
             )
         }
     }
-
     suspend fun deleteSavedBook(bookId: String) = dao.deleteSavedBook(bookId)
 
     suspend fun refreshSavedBooksMetadata(): kotlin.Result<Int> {
