@@ -1,5 +1,7 @@
 package com.college.libnote.ui
 
+import androidx.compose.material.icons.filled.Videocam
+import com.college.libnote.ui.screens.MoviesScreen
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -48,9 +50,9 @@ fun LibnoteApp(
     val isThemeAnimating by viewModel.isThemeAnimating.collectAsState()
     var themeButtonCenter by remember { mutableStateOf(Offset.Zero) }
 
-    val showBottomBar = currentRoute in listOf("search", "popular", "upcoming", "shelf", "about")
-    // Специальная кнопка смены темы отображается на вкладках, где нет своей кнопки в шапке
-    val showDedicatedThemeButton = currentRoute in listOf("popular", "upcoming", "shelf", "about")
+    val showBottomBar = currentRoute in listOf("search", "movies", "popular", "upcoming", "shelf", "about")
+    val showDedicatedThemeButton = currentRoute in listOf("movies", "popular", "upcoming", "shelf", "about")
+
 
     Scaffold(
         bottomBar = {
@@ -85,6 +87,12 @@ fun LibnoteApp(
                         onClick = { navController.navigate("about") { launchSingleTop = true } },
                         icon = { Icon(Icons.Default.Info, contentDescription = "О нас") },
                         label = { Text("О нас", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == "movies",
+                        onClick = { navController.navigate("movies") { launchSingleTop = true } },
+                        icon = { Icon(Icons.Default.Videocam, contentDescription = "Фильмы") },
+                        label = { Text("Фильмы", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                 }
             }
@@ -153,6 +161,9 @@ fun LibnoteApp(
                         viewModel = viewModel,
                         onBack = { navController.popBackStack() }
                     )
+                }
+                composable("movies") {
+                    MoviesScreen(viewModel = viewModel)
                 }
             }
 

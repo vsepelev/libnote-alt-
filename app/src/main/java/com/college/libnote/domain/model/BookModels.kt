@@ -40,3 +40,30 @@ data class SavedBook(
     val savedAtMillis: Long,
     val metadataUpdatedAtMillis: Long
 )
+
+data class MovieAdaptation(
+    val id: String,
+    val title: String,
+    val originalTitle: String? = null,
+    val releaseYear: String,
+    val director: String,
+    val type: String, // Фильм, Сериал, Мультфильм и т.д.
+    val rating: String? = null,
+    val description: String,
+    val posterUrl: String?,
+    val externalUrl: String? = null,
+    val basedOnBookTitle: String? = null
+)
+
+sealed interface MovieSearchUiState {
+    data object Idle : MovieSearchUiState
+    data object Loading : MovieSearchUiState
+    data class Success(
+        val movies: List<MovieAdaptation>,
+        val resolvedBookTitle: String?
+    ) : MovieSearchUiState
+    data object Empty : MovieSearchUiState
+    data object Offline : MovieSearchUiState
+    data class Error(val message: String) : MovieSearchUiState
+}
+

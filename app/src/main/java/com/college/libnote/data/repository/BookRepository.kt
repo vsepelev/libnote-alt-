@@ -742,4 +742,34 @@ class BookRepository(
             kotlin.Result.failure(e)
         }
     }
+
+    suspend fun searchMoviesByBook(rawBookQuery: String): Pair<List<com.college.libnote.domain.model.MovieAdaptation>, String?> {
+        val cleanQuery = rawBookQuery.trim()
+        if (cleanQuery.isEmpty()) return emptyList<com.college.libnote.domain.model.MovieAdaptation>() to null
+
+        ContentFilter.filterSearchResults(cleanQuery, emptyList()).getOrThrow()
+
+        var resolvedTitle: String? = null
+        var resolvedAuthor: String? = null
+        try {
+            val response = api.searchVolumes(
+                query = cleanQuery,
+                maxResults = 3,
+                apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+            )
+            val allowed = ContentFilter.filterSearchResults(cleanQuery, response.items).getOrNull().orEmpty()
+            val topBook = allowed.map { it.toDomain() }.firstOrNull()
+            if (topBook != null) {
+                resolvedTitle = topBook.title
+                resolvedAuthor = topBook.authorsList.firstOrNull()
+            }
+        } catch (_: Exception) { }
+
+        val adaptations = com.college.libnote.util.MovieAdaptationFetcher.findAdaptationsByBook(
+            userQuery = cleanQuery,
+            matchedBookTitle = resolvedTitle,
+            matchedBookAuthor = resolvedAuthor
+        )
+        return adaptations to (resolvedTitle ?: cleanQuery)
+    }
 }

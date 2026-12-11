@@ -1,5 +1,6 @@
 package com.college.libnote
 
+import com.college.libnote.domain.model.MovieSearchUiState
 import android.content.SharedPreferences
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -603,4 +604,58 @@ class LibnoteViewModel(
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
             LibnoteViewModel(repository, networkMonitor, prefs) as T
     }
+
+    private val _movieSearchQuery = MutableStateFlow("")
+    val movieSearchQuery: StateFlow<String> = _movieSearchQuery.asStateFlow()
+
+    private val _movieSearchState = MutableStateFlow<MovieSearchUiState>(MovieSearchUiState.Idle)
+    val movieSearchState: StateFlow<MovieSearchUiState> = _movieSearchState.asStateFlow()
+
+    private var movieSearchJob: Job? = null
+
+    fun onMovieSearchQueryChange(newQuery: String) {
+        _movieSearchQuery.value = newQuery
+        movieSearchJob?.cancel()
+        if (newQuery.isBlank()) {
+            _movieSearchState.value = MovieSearchUiState.Idle
+            return
+        }
+        movieSearchJob = viewModelScope.launch {
+            delay(550)
+            executeMovieSearch(newQuery)
+        }
+    }
+
+    fun submitMovieSearch(query: String = _movieSearchQuery.value) {
+        _movieSearchQuery.value = query
+        movieSearchJob?.cancel()
+        if (query.isBlank()) {
+            _movieSearchState.value = MovieSearchUiState.Idle
+            return
+        }
+        viewModelScope.launch {
+            executeMovieSearch(query)
+        }
+    }
+
+    private suspend fun executeMovieSearch(query: String) {
+        if (!isOnline.value) {
+            _movieSearchState.value = MovieSearchUiState.Offline
+            return
+        }
+        _movieSearchState.value = MovieSearchUiState.Loading
+        try {
+            val (movies, resolvedBookTitle) = repository.searchMoviesByBook(query)
+            _movieSearchState.value = if (movies.isEmpty()) {
+                MovieSearchUiState.Empty
+            } else {
+                MovieSearchUiState.Success(movies = movies, resolvedBookTitle = resolvedBookTitle)
+            }
+        } catch (e: Exception) {
+            _movieSearchState.value = MovieSearchUiState.Error(
+                e.message ?: "Не удалось найти экранизации"
+            )
+        }
+    }
+
 }
