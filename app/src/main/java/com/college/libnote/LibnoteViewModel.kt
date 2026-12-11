@@ -147,6 +147,11 @@ class LibnoteViewModel(
     private val _isDarkTheme = MutableStateFlow(prefs.getBoolean("dark_theme", false))
     val isDarkTheme: StateFlow<Boolean> = _isDarkTheme.asStateFlow()
 
+    private val _isThemeAnimating = MutableStateFlow(false)
+    val isThemeAnimating: StateFlow<Boolean> = _isThemeAnimating.asStateFlow()
+
+    private var themeUnlockJob: Job? = null
+
     val isOnline: StateFlow<Boolean> = networkMonitor.onlineStatusFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), networkMonitor.isOnline())
 
@@ -252,10 +257,8 @@ class LibnoteViewModel(
 
     private val _showTranslatedUpcoming = MutableStateFlow(false)
     val showTranslatedUpcoming: StateFlow<Boolean> = _showTranslatedUpcoming.asStateFlow()
-
     private val _isTranslatingUpcoming = MutableStateFlow(false)
     val isTranslatingUpcoming: StateFlow<Boolean> = _isTranslatingUpcoming.asStateFlow()
-
     fun toggleUpcomingTranslation() {
         val nextShow = !_showTranslatedUpcoming.value
         _showTranslatedUpcoming.value = nextShow
@@ -306,6 +309,7 @@ class LibnoteViewModel(
             viewModelScope.launch {
                 _searchState.value = SearchUiState.Loading
                 val combinedQuery = selected.joinToString(" OR ") { "\"$it\"" }
+
                 when (val res = repository.searchBooks(combinedQuery, authorOnly = false)) {
                     is SearchResult.Success -> {
                         val ranked = repository.rankBooksByShelfSimilarity(res.books)
@@ -339,13 +343,10 @@ class LibnoteViewModel(
             matchesStatus && matchesQuery
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     private var searchJob: Job? = null
-
     init {
         refreshRecommendations()
     }
-
     fun refreshRecommendations() {
         viewModelScope.launch {
             _isLoadingRecommendations.value = true
@@ -353,13 +354,22 @@ class LibnoteViewModel(
             _isLoadingRecommendations.value = false
         }
     }
-
     fun toggleTheme() {
+        if (_isThemeAnimating.value) return
+        _isThemeAnimating.value = true
         val next = !_isDarkTheme.value
         _isDarkTheme.value = next
         prefs.edit().putBoolean("dark_theme", next).apply()
+        themeUnlockJob?.cancel()
+        themeUnlockJob = viewModelScope.launch {
+            delay(3150L)
+            _isThemeAnimating.value = false
+        }
     }
-
+    fun onThemeAnimationFinished() {
+        themeUnlockJob?.cancel()
+        _isThemeAnimating.value = false
+    }
     fun onSearchQueryChange(newQuery: String) {
         _searchQuery.value = newQuery
         searchJob?.cancel()
@@ -373,7 +383,6 @@ class LibnoteViewModel(
             executeSearch(newQuery)
         }
     }
-
     fun onChipOrSubmitSearch(query: String) {
         _searchQuery.value = query
         searchJob?.cancel()
@@ -384,7 +393,6 @@ class LibnoteViewModel(
         }
         executeSearch(query)
     }
-
     private fun executeSearch(query: String) {
         viewModelScope.launch {
             ContentFilter.filterSearchResults(query, emptyList()).onFailure { err ->
@@ -408,7 +416,6 @@ class LibnoteViewModel(
             }
         }
     }
-
     fun loadBookDetail(bookId: String) {
         viewModelScope.launch {
             _detailState.value = DetailUiState(isLoading = true)
@@ -455,11 +462,9 @@ class LibnoteViewModel(
             }
         }
     }
-
     fun onNoteChanged(text: String) {
         _detailState.update { it.copy(noteText = text, saveMessage = null) }
     }
-
     fun onReadingStatusChanged(clickedStatus: ReadingStatus) {
         val nextStatus = if (_detailState.value.readingStatus == clickedStatus) null else clickedStatus
         _detailState.update { it.copy(readingStatus = nextStatus, saveMessage = null) }
@@ -480,7 +485,6 @@ class LibnoteViewModel(
             }
         }
     }
-
     fun onDetailRatingChanged(clickedRating: Int) {
         val currentBook = _detailState.value.book ?: return
         val nextRating = if (_detailState.value.userRating == clickedRating) null else clickedRating
@@ -496,7 +500,6 @@ class LibnoteViewModel(
             refreshRecommendations()
         }
     }
-
     fun rateBookFromShelf(book: Book, clickedRating: Int, currentRating: Int?) {
         val nextRating = if (currentRating == clickedRating) null else clickedRating
         viewModelScope.launch {
@@ -504,7 +507,6 @@ class LibnoteViewModel(
             refreshRecommendations()
         }
     }
-
     fun saveCurrentBook() {
         val currentBook = _detailState.value.book ?: return
         viewModelScope.launch {
@@ -517,12 +519,10 @@ class LibnoteViewModel(
             _detailState.update { it.copy(isSaved = true, saveMessage = "Сохранено на полку") }
         }
     }
-
     fun canTranslateCurrentBook(): Boolean {
         val desc = _detailState.value.book?.description ?: return false
         return translator.needsTranslation(desc)
     }
-
     fun translateBookDescription() {
         val currentBook = _detailState.value.book ?: return
         if (_detailState.value.translatedDescription != null) {
@@ -547,22 +547,18 @@ class LibnoteViewModel(
             )
         }
     }
-
     fun onShelfQueryChange(q: String) {
         _shelfQuery.value = q
     }
-
     fun onShelfStatusFilterChange(status: ReadingStatus?) {
         _shelfStatusFilter.value = status
     }
-
     fun deleteFromShelf(bookId: String) {
         viewModelScope.launch {
             repository.deleteSavedBook(bookId)
             refreshRecommendations()
         }
     }
-
     fun refreshShelfMetadata(onResult: (String) -> Unit) {
         viewModelScope.launch {
             _isRefreshingShelf.value = true
@@ -574,7 +570,6 @@ class LibnoteViewModel(
             )
         }
     }
-
     private val _activeReaderBookId = MutableStateFlow("")
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val activeBookAnnotations = _activeReaderBookId
