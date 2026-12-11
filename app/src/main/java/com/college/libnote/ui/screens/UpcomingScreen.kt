@@ -113,12 +113,21 @@ fun UpcomingScreen(
             }
         } else if (upcomingBooks.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    "Не удалось загрузить список новинок. Проверьте подключение к сети.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        "Не удалось загрузить список новинок. Проверьте подключение к сети.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilledTonalButton(onClick = { viewModel.loadUpcomingBooks() }) {
+                        Text("Повторить загрузку")
+                    }
+                }
             }
         } else {
+
             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(upcomingBooks, key = { it.book.id }) { item ->
                     val displayDescription = if (showTranslated) {
