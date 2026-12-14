@@ -57,3 +57,4 @@ data class ImageLinksDto(
     val smallThumbnail: String? = null,
     val thumbnail: String? = null
 )
+

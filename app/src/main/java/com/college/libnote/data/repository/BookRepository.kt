@@ -12,9 +12,15 @@ import com.college.libnote.domain.model.Book
 import com.college.libnote.domain.model.ReadingStatus
 import com.college.libnote.domain.model.SavedBook
 import com.college.libnote.util.ContentFilter
+import com.college.libnote.util.GenreUtils
 import com.college.libnote.util.NetworkMonitor
+import com.college.libnote.util.PopularBooksFetcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.time.Year
 import java.util.concurrent.TimeUnit
 
 sealed interface SearchResult {
@@ -28,6 +34,12 @@ sealed interface SearchResult {
     data object NoCacheOffline : SearchResult
     data class Error(val message: String) : SearchResult
 }
+
+data class PopularBookItem(
+    val book: Book,
+    val sourceBadge: String,
+    val popularityScore: Int = 0
+)
 
 data class BookDetailBundle(
     val book: Book?,
@@ -88,13 +100,16 @@ class BookRepository(
 
     suspend fun deleteAnnotation(annotationId: Long) = dao.deleteAnnotationById(annotationId)
 
-    suspend fun searchBooks(rawQuery: String): SearchResult {
-        val normalizedTag = rawQuery.trim().lowercase()
-        if (normalizedTag.isEmpty()) return SearchResult.Empty
+    suspend fun searchBooks(rawQuery: String, authorOnly: Boolean = false): SearchResult {
+        val cleanQuery = rawQuery.trim()
+        if (cleanQuery.isEmpty()) return SearchResult.Empty
 
-        ContentFilter.filterSearchResults(rawQuery, emptyList()).onFailure { err ->
-            return SearchResult.Error(err.message ?: "Доступ к материалам ограничен законодательством РФ.")
+        if (!ContentFilter.isQueryAllowedLocal(cleanQuery)) {
+            return SearchResult.Error("Доступ к материалам ограничен законодательством РФ.")
         }
+
+        val apiQuery = if (authorOnly) "inauthor:\"$cleanQuery\"" else cleanQuery
+        val normalizedTag = if (authorOnly) "author_${cleanQuery.lowercase()}" else cleanQuery.lowercase()
 
         val now = System.currentTimeMillis()
         val cached = dao.getCachedSearch(normalizedTag)
@@ -104,8 +119,9 @@ class BookRepository(
 
         if (!networkMonitor.isOnline()) {
             return if (cached.isNotEmpty()) {
+                val ranked = rankBooksByShelfSimilarity(cached.map { it.toDomain() }).map { it.first }
                 SearchResult.Success(
-                    books = cached.map { it.toDomain() },
+                    books = ranked,
                     isFromCache = true,
                     lastUpdatedMillis = cachedTimestamp,
                     isStale = isCacheStale
@@ -117,22 +133,24 @@ class BookRepository(
 
         return try {
             val response = api.searchVolumes(
-                query = rawQuery.trim(),
+                query = apiQuery,
+                maxResults = 25,
                 apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
             )
-            val allowedDtos = ContentFilter.filterSearchResults(rawQuery, response.items)
+            val allowedDtos = ContentFilter.filterSearchResults(cleanQuery, response.items)
                 .getOrElse { err ->
                     return SearchResult.Error(err.message ?: "Доступ к материалам ограничен законодательством РФ.")
                 }
-            val books = allowedDtos.map { it.toDomain() }
+            val rawBooks = allowedDtos.map { it.toDomain() }
 
-            if (books.isEmpty()) {
+            if (rawBooks.isEmpty()) {
                 SearchResult.Empty
             } else {
                 dao.clearCacheForQuery(normalizedTag)
-                dao.upsertCachedBooks(books.map { it.toCachedEntity(normalizedTag, now) })
+                dao.upsertCachedBooks(rawBooks.map { it.toCachedEntity(normalizedTag, now) })
+                val rankedBooks = rankBooksByShelfSimilarity(rawBooks).map { it.first }
                 SearchResult.Success(
-                    books = books,
+                    books = rankedBooks,
                     isFromCache = false,
                     lastUpdatedMillis = now,
                     isStale = false
@@ -140,8 +158,9 @@ class BookRepository(
             }
         } catch (e: Exception) {
             if (cached.isNotEmpty()) {
+                val ranked = rankBooksByShelfSimilarity(cached.map { it.toDomain() }).map { it.first }
                 SearchResult.Success(
-                    books = cached.map { it.toDomain() },
+                    books = ranked,
                     isFromCache = true,
                     lastUpdatedMillis = cachedTimestamp,
                     isStale = isCacheStale
@@ -150,6 +169,303 @@ class BookRepository(
                 SearchResult.Error(e.localizedMessage ?: "Ошибка сети или Google Books API")
             }
         }
+    }
+
+    suspend fun getPopularBooks(
+        periodCode: String,
+        sourceCode: String = "ALL",
+        categoriesRu: Set<String> = emptySet()
+    ): List<PopularBookItem> {
+        val catsKey = if (categoriesRu.isEmpty()) "all" else categoriesRu.sorted().joinToString("_")
+        val cacheKey = "pop_${periodCode}_${sourceCode}_$catsKey"
+        val currentYear = Year.now().value
+
+        if (!networkMonitor.isOnline()) {
+            val cached = dao.getCachedSearch(cacheKey)
+            return cached.map { it.toDomain() }
+                .filter { ContentFilter.isBookAllowedLocal(it) }
+                .mapIndexed { idx, b -> PopularBookItem(b, "Из кэша", (90 - idx * 3).coerceAtLeast(40)) }
+        }
+
+        return try {
+            val bookScores = mutableMapOf<String, MutableList<Pair<String, Int>>>()
+            val bookObjects = mutableMapOf<String, Book>()
+
+            fun registerCandidate(book: Book, sourceLabel: String, baseRankScore: Int) {
+                val key = book.title.trim().lowercase()
+                if (key.isBlank() || !ContentFilter.isBookAllowedLocal(book)) return
+
+                val matchedGenresCount = if (categoriesRu.isEmpty()) {
+                    1
+                } else {
+                    book.categories.count { raw ->
+                        val ru = GenreUtils.translateGenreToRu(raw)
+                        categoriesRu.any { sel -> ru.equals(sel, ignoreCase = true) || raw.equals(sel, ignoreCase = true) }
+                    }
+                }
+                if (categoriesRu.isNotEmpty() && matchedGenresCount == 0) return
+
+                val ratingPoints = ((book.averageRating ?: 3.8) * 4.0).toInt().coerceIn(0, 20)
+                val genreBonus = if (categoriesRu.size > 1) matchedGenresCount * 8 else 0
+                val yearInt = book.publishedYear.trim().take(4).toIntOrNull() ?: 0
+                val freshnessBonus = if (yearInt >= currentYear - 1) 5 else 0
+
+                val totalEntryScore = baseRankScore + ratingPoints + genreBonus + freshnessBonus
+                bookObjects.putIfAbsent(key, book)
+                bookScores.getOrPut(key) { mutableListOf() }.add(sourceLabel to totalEntryScore)
+            }
+
+            // 1. Параллельно загружаем книги из топов Читай-город / LiveLib
+            if (sourceCode != "GOOGLE") {
+                val realTopTitles = PopularBooksFetcher.fetchTopBookTitles(periodCode, sourceCode)
+                val topMatches = coroutineScope {
+                    realTopTitles.take(12).mapIndexed { index, entry ->
+                        async {
+                            try {
+                                val res = api.searchVolumes(
+                                    query = "\"${entry.title}\"",
+                                    maxResults = 3,
+                                    apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                                )
+                                val allowed = ContentFilter.filterSearchResults(entry.title, res.items).getOrNull().orEmpty()
+                                val bestMatch = allowed.map { it.toDomain() }
+                                    .sortedByDescending { (if (it.thumbnailUrl != null) 2 else 0) + (if (it.averageRating != null) 1 else 0) }
+                                    .firstOrNull()
+                                Triple(index, entry, bestMatch)
+                            } catch (_: Exception) {
+                                Triple(index, entry, null)
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                for ((index, entry, bestMatch) in topMatches) {
+                    if (bestMatch != null) {
+                        val rankPoints = (45 - index * 2.5).toInt().coerceAtLeast(18)
+                        registerCandidate(bestMatch, "Топ ${entry.sourceName}", rankPoints)
+                    }
+                }
+            }
+
+            // 2. Параллельный поиск по выбранным категориям в Google Books API
+            if (sourceCode == "ALL" || sourceCode == "GOOGLE" || bookObjects.size < 10) {
+                val baseQuery = when (periodCode) {
+                    "WEEK" -> "новинки книг бестселлеры $currentYear"
+                    "MONTH" -> "бестселлеры $currentYear"
+                    "YEAR" -> "лучшие книги ${currentYear - 1} $currentYear"
+                    else -> "мировая классика бестселлеры"
+                }
+                val orderParam = if (periodCode == "WEEK" || periodCode == "MONTH") "newest" else "relevance"
+                val queriesToRun = if (categoriesRu.isEmpty()) {
+                    listOf(baseQuery)
+                } else {
+                    categoriesRu.map { cat -> "$cat $baseQuery" }
+                }
+
+                val categoryResults = coroutineScope {
+                    queriesToRun.map { q ->
+                        async {
+                            try {
+                                val response = api.searchVolumes(
+                                    query = q,
+                                    maxResults = 15,
+                                    orderBy = orderParam,
+                                    apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                                )
+                                val allowedDtos = ContentFilter.filterSearchResults(q, response.items).getOrNull().orEmpty()
+                                allowedDtos.map { it.toDomain() }
+                                    .filter { book ->
+                                        val year = book.publishedYear.trim().take(4).toIntOrNull() ?: 0
+                                        when (periodCode) {
+                                            "WEEK", "MONTH" -> year >= currentYear - 2 || year == 0
+                                            "YEAR" -> year >= currentYear - 3 || year == 0
+                                            else -> true
+                                        }
+                                    }
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                for (books in categoryResults) {
+                    books.forEachIndexed { idx, book ->
+                        val rankPoints = (35 - idx * 1.5).toInt().coerceAtLeast(12)
+                        registerCandidate(book, "Google Books", rankPoints)
+                    }
+                }
+            }
+
+            val finalRanked = bookObjects.map { (key, book) ->
+                val entries = bookScores[key].orEmpty()
+                val maxSingleScore = entries.maxOfOrNull { it.second } ?: 30
+                val distinctSources = entries.map { it.first }.distinct()
+                val crossSourceBonus = if (distinctSources.size > 1) (distinctSources.size - 1) * 15 else 0
+                val coverBonus = if (book.thumbnailUrl != null) 5 else 0
+
+                val finalScore = (maxSingleScore + crossSourceBonus + coverBonus).coerceIn(25, 99)
+                val badge = if (distinctSources.size > 1) {
+                    distinctSources.joinToString(" + ")
+                } else {
+                    distinctSources.firstOrNull() ?: "Рейтинг"
+                }
+                PopularBookItem(book = book, sourceBadge = badge, popularityScore = finalScore)
+            }
+                .sortedByDescending { it.popularityScore }
+                .take(25)
+
+            if (finalRanked.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                dao.clearCacheForQuery(cacheKey)
+                dao.upsertCachedBooks(finalRanked.map { it.book.toCachedEntity(cacheKey, now) })
+            }
+            finalRanked
+        } catch (_: Exception) {
+            dao.getCachedSearch(cacheKey)
+                .map { it.toDomain() }
+                .filter { ContentFilter.isBookAllowedLocal(it) }
+                .mapIndexed { idx, b -> PopularBookItem(b, "Из кэша", (85 - idx * 3).coerceAtLeast(40)) }
+        }
+    }
+
+    suspend fun getUpcomingBooks(): List<PopularBookItem> {
+        val cacheKey = "upcoming_future_books"
+        val nextYear = Year.now().value + 1
+
+        if (!networkMonitor.isOnline()) {
+            return dao.getCachedSearch(cacheKey)
+                .map { it.toDomain() }
+                .filter { ContentFilter.isBookAllowedLocal(it) }
+                .map { PopularBookItem(it, "Ожидается выход") }
+        }
+
+        return try {
+            val resultItems = mutableListOf<PopularBookItem>()
+            val seenTitles = mutableSetOf<String>()
+
+            val upcomingTitles = PopularBooksFetcher.fetchUpcomingBookTitles()
+            val upcomingMatches = coroutineScope {
+                upcomingTitles.take(8).map { entry ->
+                    async {
+                        try {
+                            val res = api.searchVolumes(
+                                query = "\"${entry.title}\"",
+                                maxResults = 3,
+                                apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                            )
+                            val allowed = ContentFilter.filterSearchResults(entry.title, res.items).getOrNull().orEmpty()
+                            entry.sourceName to allowed.map { it.toDomain() }.firstOrNull()
+                        } catch (_: Exception) {
+                            entry.sourceName to null
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            for ((sourceName, best) in upcomingMatches) {
+                if (best != null && seenTitles.add(best.title.trim().lowercase())) {
+                    resultItems.add(PopularBookItem(best, sourceName))
+                }
+            }
+
+            val queries = listOf("книги $nextYear предзаказ новинки", "forthcoming books $nextYear")
+            val apiFutureLists = coroutineScope {
+                queries.map { q ->
+                    async {
+                        try {
+                            val response = api.searchVolumes(
+                                query = q,
+                                maxResults = 15,
+                                orderBy = "newest",
+                                apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                            )
+                            val allowed = ContentFilter.filterSearchResults(q, response.items).getOrNull().orEmpty()
+                            allowed.map { it.toDomain() }
+                                .sortedByDescending { it.publishedYear.trim().take(4).toIntOrNull() ?: 0 }
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            for (futureBooks in apiFutureLists) {
+                for (book in futureBooks) {
+                    if (resultItems.size >= 20) break
+                    if (seenTitles.add(book.title.trim().lowercase())) {
+                        val yearInt = book.publishedYear.trim().take(4).toIntOrNull() ?: 0
+                        val label = if (yearInt >= nextYear) "Выход в $yearInt г." else "Скоро в продаже"
+                        resultItems.add(PopularBookItem(book, label))
+                    }
+                }
+            }
+
+            if (resultItems.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                dao.clearCacheForQuery(cacheKey)
+                dao.upsertCachedBooks(resultItems.map { it.book.toCachedEntity(cacheKey, now) })
+            }
+            resultItems
+        } catch (_: Exception) {
+            dao.getCachedSearch(cacheKey)
+                .map { it.toDomain() }
+                .filter { ContentFilter.isBookAllowedLocal(it) }
+                .map { PopularBookItem(it, "Ожидается выход") }
+        }
+    }
+
+    suspend fun rankBooksByShelfSimilarity(books: List<Book>): List<Pair<Book, Boolean>> {
+        val savedEntities = dao.getAllSavedBooksOnce()
+        if (savedEntities.isEmpty()) return books.map { it to false }
+
+        val likedGenres = mutableMapOf<String, Int>()
+        val likedAuthors = mutableMapOf<String, Int>()
+        val dislikedAuthors = mutableSetOf<String>()
+
+        for (entity in savedEntities) {
+            val rating = entity.userRating
+            if (rating != null && rating in 1..2) {
+                entity.authors.split(",").map { it.trim().lowercase() }.forEach { dislikedAuthors.add(it) }
+                continue
+            }
+            val weight = when (rating) {
+                5 -> 3
+                4 -> 2
+                3 -> 0
+                else -> 1
+            }
+            if (weight > 0) {
+                entity.categoriesSerialized.split("|")
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotBlank() }
+                    .forEach { genre -> likedGenres[genre] = (likedGenres[genre] ?: 0) + weight }
+
+                entity.authors.split(",")
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotBlank() && it != "автор не указан" }
+                    .forEach { author -> likedAuthors[author] = (likedAuthors[author] ?: 0) + weight }
+            }
+        }
+
+        return books.map { book ->
+            var score = 0
+            val bookGenresLower = book.categories.map { it.trim().lowercase() }
+            val bookAuthorsLower = book.authorsList.map { it.trim().lowercase() }
+
+            if (bookAuthorsLower.any { it in dislikedAuthors }) {
+                score -= 10
+            }
+            for (g in bookGenresLower) {
+                score += (likedGenres[g] ?: 0) * 2
+            }
+            for (a in bookAuthorsLower) {
+                score += (likedAuthors[a] ?: 0) * 3
+            }
+            Triple(book, score, score > 0)
+        }
+            .sortedByDescending { it.second }
+            .map { it.first to it.third }
     }
 
     suspend fun getRecommendedBooks(): List<Book> {
@@ -204,49 +520,51 @@ class BookRepository(
         }
 
         val topAuthors = authorScores.entries
-            .filter { it.key !in dislikedAuthors && it.value > 0 }
-            .sortedByDescending { it.value }
+            .filter { (key, score) -> key !in dislikedAuthors && score > 0 }
+            .sortedByDescending { (_, score) -> score }
             .take(3)
-            .mapNotNull { authorDisplayNames[it.key] }
+            .mapNotNull { (key, _) -> authorDisplayNames[key] }
 
         val topGenres = genreScores.entries
-            .filter { it.value > 0 }
-            .sortedByDescending { it.value }
+            .filter { (_, score) -> score > 0 }
+            .sortedByDescending { (_, score) -> score }
             .take(3)
-            .mapNotNull { genreDisplayNames[it.key] }
+            .mapNotNull { (key, _) -> genreDisplayNames[key] }
 
         if (!networkMonitor.isOnline()) return emptyList()
 
-        val candidates = mutableListOf<Pair<Book, Int>>()
-
-        for (author in topAuthors) {
-            try {
-                val response = api.searchVolumes(
-                    query = "inauthor:\"$author\"",
-                    maxResults = 10,
-                    apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-                )
-                val allowed = ContentFilter.filterSearchResults(author, response.items).getOrNull().orEmpty()
-                for (dto in allowed) {
-                    val book = dto.toDomain()
-                    candidates.add(book to 10)
+        val candidates = coroutineScope {
+            val authorJobs = topAuthors.map { author ->
+                async {
+                    try {
+                        val response = api.searchVolumes(
+                            query = "inauthor:\"$author\"",
+                            maxResults = 10,
+                            apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                        )
+                        val allowed = ContentFilter.filterSearchResults(author, response.items).getOrNull().orEmpty()
+                        allowed.map { it.toDomain() to 10 }
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
                 }
-            } catch (_: Exception) { }
-        }
-
-        for (genre in topGenres) {
-            try {
-                val response = api.searchVolumes(
-                    query = "subject:\"$genre\"",
-                    maxResults = 10,
-                    apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-                )
-                val allowed = ContentFilter.filterSearchResults(genre, response.items).getOrNull().orEmpty()
-                for (dto in allowed) {
-                    val book = dto.toDomain()
-                    candidates.add(book to 5)
+            }
+            val genreJobs = topGenres.map { genre ->
+                async {
+                    try {
+                        val response = api.searchVolumes(
+                            query = "subject:\"$genre\"",
+                            maxResults = 10,
+                            apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                        )
+                        val allowed = ContentFilter.filterSearchResults(genre, response.items).getOrNull().orEmpty()
+                        allowed.map { it.toDomain() to 5 }
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
                 }
-            } catch (_: Exception) { }
+            }
+            (authorJobs + genreJobs).awaitAll().flatten()
         }
 
         return candidates
@@ -255,17 +573,18 @@ class BookRepository(
                 val hasDislikedAuthor = book.authorsList.any { it.trim().lowercase() in dislikedAuthors }
                 !isAlreadyRated && !hasDislikedAuthor && ContentFilter.isBookAllowedLocal(book)
             }
-            .groupBy { it.first.id }
+            .groupBy { (book, _) -> book.id }
             .map { (_, pairs) ->
                 val book = pairs.first().first
-                val totalScore = pairs.sumOf { it.second }
+                val totalScore = pairs.sumOf { (_, score) -> score }
                 book to totalScore
             }
-            .sortedByDescending { it.second }
-            .map { it.first }
+            .sortedByDescending { (_, totalScore) -> totalScore }
+            .map { (book, _) -> book }
             .distinctBy { it.title.trim().lowercase() }
             .take(15)
     }
+
     suspend fun getBookDetails(bookId: String): BookDetailBundle {
         val saved = dao.getSavedBookById(bookId)
         val initialNote = saved?.userNote ?: ""

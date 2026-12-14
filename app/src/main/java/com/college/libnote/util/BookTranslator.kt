@@ -5,11 +5,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
+import okhttp3.FormBody
+import okhttp3.Request
 
 class BookTranslator {
+
+    private val client by lazy {
+        NetworkClientProvider.clientWithTimeouts(connectSec = 8, readSec = 8)
+    }
 
     fun needsTranslation(text: String): Boolean {
         val latinCount = text.count { it in 'a'..'z' || it in 'A'..'Z' }
@@ -29,44 +32,38 @@ class BookTranslator {
 
         try {
             val host = listOf("translate", "googleapis", "com").joinToString(".")
-            val url = URL("https://$host/translate_a/single?client=gtx&sl=auto&tl=ru&dt=t")
-            val postBody = "q=${URLEncoder.encode(cleanInput, "UTF-8")}"
+            val formBody = FormBody.Builder(Charsets.UTF_8)
+                .add("q", cleanInput)
+                .build()
 
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                connectTimeout = 8000
-                readTimeout = 8000
-            }
+            val request = Request.Builder()
+                .url("https://$host/translate_a/single?client=gtx&sl=auto&tl=ru&dt=t")
+                .post(formBody)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                .build()
 
-            conn.outputStream.use { it.write(postBody.toByteArray(Charsets.UTF_8)) }
-
-            val code = conn.responseCode
-            if (code != 200) {
-                conn.disconnect()
-                return@withContext Result.failure(
-                    IllegalStateException("Сервер перевода недоступен (код $code)")
-                )
-            }
-
-            val response = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-
-            val rootArray = Json.parseToJsonElement(response).jsonArray
-            val sentencesArray = rootArray[0].jsonArray
-            val translated = buildString {
-                for (item in sentencesArray) {
-                    val part = item.jsonArray[0].jsonPrimitive.content
-                    append(part)
+            client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Сервер перевода недоступен (код ${resp.code})")
+                    )
                 }
-            }.trim()
 
-            if (translated.isBlank() || translated == cleanInput) {
-                Result.failure(IllegalStateException("Не удалось перевести текст"))
-            } else {
-                Result.success(translated)
+                val response = resp.body?.string().orEmpty()
+                val rootArray = Json.parseToJsonElement(response).jsonArray
+                val sentencesArray = rootArray[0].jsonArray
+                val translated = buildString {
+                    for (item in sentencesArray) {
+                        val part = item.jsonArray[0].jsonPrimitive.content
+                        append(part)
+                    }
+                }.trim()
+
+                if (translated.isBlank() || translated == cleanInput) {
+                    Result.failure(IllegalStateException("Не удалось перевести текст"))
+                } else {
+                    Result.success(translated)
+                }
             }
         } catch (e: Exception) {
             Result.failure(IllegalStateException("Ошибка сети при переводе: ${e.localizedMessage}"))

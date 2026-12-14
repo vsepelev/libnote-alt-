@@ -4,11 +4,14 @@ import androidx.core.text.HtmlCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.Request
 import java.net.URLEncoder
 
 object PublicBookTextLoader {
+
+    private val client by lazy {
+        NetworkClientProvider.clientWithTimeouts(connectSec = 8, readSec = 10)
+    }
 
     suspend fun fetchFullText(title: String, authors: String): Result<String> = withContext(Dispatchers.IO) {
         val baseTitle = title
@@ -43,43 +46,37 @@ object PublicBookTextLoader {
         )
     }
 
+    private fun executeGet(url: String, userAgent: String? = null): String? {
+        return try {
+            val reqBuilder = Request.Builder().url(url)
+            if (userAgent != null) {
+                reqBuilder.header("User-Agent", userAgent)
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun fetchFromRussianWikisource(query: String): Result<String> {
         return try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val host = listOf("ru", "wikisource", "org").joinToString(".")
-            val searchUrl = URL("https://$host/w/api.php?action=query&list=search&srsearch=$encoded&format=json&srlimit=5")
+            val searchUrl = "https://$host/w/api.php?action=query&list=search&srsearch=$encoded&format=json&srlimit=5"
 
-            val conn = (searchUrl.openConnection() as HttpURLConnection).apply {
-                setRequestProperty("User-Agent", "LibnoteCollegeApp/1.0")
-                connectTimeout = 8000
-                readTimeout = 8000
-            }
-            if (conn.responseCode != 200) {
-                conn.disconnect()
-                return Result.failure(IllegalStateException("Викитека недоступна"))
-            }
-            val searchBody = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
+            val searchBody = executeGet(searchUrl, "LibnoteCollegeApp/1.0")
+                ?: return Result.failure(IllegalStateException("Викитека недоступна"))
 
             val searchResults = Json.parseToJsonElement(searchBody).jsonObject["query"]?.jsonObject
                 ?.get("search")?.jsonArray ?: return Result.failure(IllegalStateException("Не найдено"))
 
-            // Перебираем до 3 найденных страниц, чтобы пропустить короткие оглавления и взять полный текст
             for (item in searchResults.take(3)) {
                 val pageTitle = item.jsonObject["title"]?.jsonPrimitive?.content ?: continue
                 val encodedPage = URLEncoder.encode(pageTitle, "UTF-8")
-                val parseUrl = URL("https://$host/w/api.php?action=parse&page=$encodedPage&prop=text&format=json")
-                val parseConn = (parseUrl.openConnection() as HttpURLConnection).apply {
-                    setRequestProperty("User-Agent", "LibnoteCollegeApp/1.0")
-                    connectTimeout = 8000
-                    readTimeout = 10000
-                }
-                if (parseConn.responseCode != 200) {
-                    parseConn.disconnect()
-                    continue
-                }
-                val parseBody = parseConn.inputStream.bufferedReader().use { it.readText() }
-                parseConn.disconnect()
+                val parseUrl = "https://$host/w/api.php?action=parse&page=$encodedPage&prop=text&format=json"
+                val parseBody = executeGet(parseUrl, "LibnoteCollegeApp/1.0") ?: continue
 
                 val htmlContent = Json.parseToJsonElement(parseBody).jsonObject["parse"]?.jsonObject
                     ?.get("text")?.jsonObject?.get("*")?.jsonPrimitive?.content ?: continue
@@ -103,18 +100,8 @@ object PublicBookTextLoader {
         return try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val host = listOf("gutendex", "com").joinToString(".")
-            val searchUrl = URL("https://$host/books/?search=$encoded")
-
-            val conn = (searchUrl.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-            }
-            if (conn.responseCode != 200) {
-                conn.disconnect()
-                return Result.failure(IllegalStateException("Архив недоступен"))
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
+            val body = executeGet("https://$host/books/?search=$encoded")
+                ?: return Result.failure(IllegalStateException("Архив недоступен"))
 
             val firstBook = Json.parseToJsonElement(body).jsonObject["results"]?.jsonArray
                 ?.firstOrNull()?.jsonObject ?: return Result.failure(IllegalStateException("Не найдено"))
@@ -127,17 +114,8 @@ object PublicBookTextLoader {
             }?.value?.jsonPrimitive?.content
                 ?: return Result.failure(IllegalStateException("Нет текстового формата"))
 
-            val textConn = (URL(txtUrlStr.replace("http://", "https://")).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 8000
-                readTimeout = 10000
-            }
-            if (textConn.responseCode != 200) {
-                textConn.disconnect()
-                return Result.failure(IllegalStateException("Ошибка загрузки текста"))
-            }
-            val rawText = textConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            textConn.disconnect()
+            val rawText = executeGet(txtUrlStr.replace("http://", "https://"))
+                ?: return Result.failure(IllegalStateException("Ошибка загрузки текста"))
 
             val startMarker = "*** START OF"
             val startIdx = rawText.indexOf(startMarker)

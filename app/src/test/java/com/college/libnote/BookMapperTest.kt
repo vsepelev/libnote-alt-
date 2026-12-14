@@ -38,3 +38,4 @@ class BookMapperTest {
         assertNull(book.thumbnailUrl)
     }
 }
+

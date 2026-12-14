@@ -1,10 +1,10 @@
 package com.college.libnote.domain.model
 
 enum class ReadingStatus(val label: String) {
-    PLANNED("В планах"),
+    PLANNED("Буду читать"),
     READING("Читаю"),
     COMPLETED("Прочитано"),
-    DROPPED("Забросил");
+    DROPPED("Брошено");
 
     companion object {
         fun fromCode(code: String?): ReadingStatus? =
@@ -40,3 +40,4 @@ data class SavedBook(
     val savedAtMillis: Long,
     val metadataUpdatedAtMillis: Long
 )
+

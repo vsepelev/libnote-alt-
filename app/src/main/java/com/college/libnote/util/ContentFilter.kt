@@ -6,9 +6,10 @@ import com.college.libnote.domain.model.Book
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -19,8 +20,16 @@ object ContentFilter {
 
     private const val SERVER_HOST = "127.0.0.1"
     private const val SERVER_PORT = 8000
+    private const val SERVER_COOLDOWN_MS = 30_000L
 
     private val SHARED_SECRET = "Libnote_FSEM_2026_Secure_Key_#9821".toByteArray(Charsets.UTF_8)
+
+    private val localServerClient by lazy {
+        NetworkClientProvider.clientWithTimeoutsMs(connectMs = 600L, readMs = 1500L)
+    }
+
+    @Volatile
+    private var serverUnavailableUntilMillis: Long = 0L
 
     private val fallbackRoots = listOf(
         "книга единобожия", "китаб ат-таухид", "ат-тамими", "ат тамими",
@@ -35,6 +44,17 @@ object ContentFilter {
             .replace(Regex("\\s+"), " ")
             .trim()
 
+    fun isQueryAllowedLocal(rawQuery: String): Boolean {
+        val cleanedQuery = cleanText(rawQuery)
+        if (cleanedQuery.isEmpty()) return true
+        return fallbackRoots.none { root -> cleanedQuery.contains(root) }
+    }
+
+    fun isBookAllowedLocal(book: Book): Boolean {
+        val combined = cleanText("${book.title} ${book.authors} ${book.description}")
+        return fallbackRoots.none { root -> combined.contains(root) }
+    }
+
     suspend fun filterSearchResults(
         rawQuery: String,
         items: List<VolumeItemDto>
@@ -42,54 +62,52 @@ object ContentFilter {
         val cleanedQuery = cleanText(rawQuery)
         val preCleaned = items.filter { !it.volumeInfo.maturityRating.equals("MATURE", ignoreCase = true) }
 
-        try {
-            val plainPayload = buildJsonObject {
-                put("query", cleanedQuery)
-                putJsonArray("books") {
-                    for (dto in preCleaned) {
-                        addJsonObject {
-                            put("id", dto.id)
-                            put("title", cleanText(dto.volumeInfo.title.orEmpty()))
-                            put("authors", cleanText(dto.volumeInfo.authors?.joinToString(" ").orEmpty()))
-                            put("description", cleanText(dto.volumeInfo.description.orEmpty().take(350)))
+        val now = System.currentTimeMillis()
+        if (now >= serverUnavailableUntilMillis) {
+            try {
+                val plainPayload = buildJsonObject {
+                    put("query", cleanedQuery)
+                    putJsonArray("books") {
+                        for (dto in preCleaned) {
+                            addJsonObject {
+                                put("id", dto.id)
+                                put("title", cleanText(dto.volumeInfo.title.orEmpty()))
+                                put("authors", cleanText(dto.volumeInfo.authors?.joinToString(" ").orEmpty()))
+                                put("description", cleanText(dto.volumeInfo.description.orEmpty().take(350)))
+                            }
                         }
                     }
+                }.toString()
+
+                val encryptedEnvelope = encryptEnvelope(plainPayload)
+                val request = Request.Builder()
+                    .url("http://$SERVER_HOST:$SERVER_PORT/secure-filter")
+                    .post(encryptedEnvelope.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                localServerClient.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val responseBody = response.body?.string().orEmpty()
+                        val decryptedJson = Json.parseToJsonElement(decryptEnvelope(responseBody)).jsonObject
+                        val queryBlocked = decryptedJson["query_blocked"]?.jsonPrimitive?.booleanOrNull ?: false
+                        if (queryBlocked) {
+                            val reason = decryptedJson["reason"]?.jsonPrimitive?.contentOrNull
+                                ?: "Доступ к материалам ограничен законодательством РФ"
+                            return@withContext Result.failure(SecurityException(reason))
+                        }
+
+                        val blockedIds = decryptedJson["blocked_ids"]?.jsonArray
+                            ?.map { it.jsonPrimitive.content }
+                            ?.toSet()
+                            ?: emptySet()
+
+                        return@withContext Result.success(preCleaned.filter { it.id !in blockedIds })
+                    }
                 }
-            }.toString()
-
-            val encryptedEnvelope = encryptEnvelope(plainPayload)
-            val url = URL("http://$SERVER_HOST:$SERVER_PORT/secure-filter")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                connectTimeout = 3500
-                readTimeout = 3500
+            } catch (_: Exception) {
+                // Запоминаем недоступность локального сервера на 30 сек, чтобы не тормозить следующие запросы
+                serverUnavailableUntilMillis = System.currentTimeMillis() + SERVER_COOLDOWN_MS
             }
-            conn.outputStream.use { it.write(encryptedEnvelope.toByteArray(Charsets.UTF_8)) }
-
-            if (conn.responseCode == 200) {
-                val responseBody = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-
-                val decryptedJson = Json.parseToJsonElement(decryptEnvelope(responseBody)).jsonObject
-                val queryBlocked = decryptedJson["query_blocked"]?.jsonPrimitive?.booleanOrNull ?: false
-                if (queryBlocked) {
-                    val reason = decryptedJson["reason"]?.jsonPrimitive?.contentOrNull
-                        ?: "Доступ к материалам ограничен законодательством РФ"
-                    return@withContext Result.failure(SecurityException(reason))
-                }
-
-                val blockedIds = decryptedJson["blocked_ids"]?.jsonArray
-                    ?.map { it.jsonPrimitive.content }
-                    ?.toSet()
-                    ?: emptySet()
-
-                return@withContext Result.success(preCleaned.filter { it.id !in blockedIds })
-            }
-            conn.disconnect()
-        } catch (_: Exception) {
-            // Офлайн-резерв при выключенном сервере
         }
 
         if (fallbackRoots.any { root -> cleanedQuery.contains(root) }) {
@@ -105,11 +123,6 @@ object ContentFilter {
             fallbackRoots.none { root -> combined.contains(root) }
         }
         Result.success(safeItems)
-    }
-
-    fun isBookAllowedLocal(book: Book): Boolean {
-        val combined = cleanText("${book.title} ${book.authors} ${book.description}")
-        return fallbackRoots.none { root -> combined.contains(root) }
     }
 
     private fun keystream(iv: ByteArray, length: Int): ByteArray {

@@ -90,3 +90,4 @@ interface LibnoteDao {
         updatedAt: Long
     )
 }
+

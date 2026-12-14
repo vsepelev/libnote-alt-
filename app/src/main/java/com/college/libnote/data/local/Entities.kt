@@ -61,3 +61,4 @@ data class BookAnnotationEntity(
     val isBookmark: Boolean,
     val createdAtMillis: Long
 )
+

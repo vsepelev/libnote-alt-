@@ -20,6 +20,12 @@ UPDATE_INTERVAL_SEC = 86400  # автопроверка новой редакц�
 
 SHARED_SECRET = b"Libnote_FSEM_2026_Secure_Key_#9821"
 
+# Актуальные ссылки на выгрузку реестра экстремистских материалов Минюста РФ (CSV)
+MINJUST_FSEM_URLS = (
+    "https://minjust.gov.ru/uploaded/files/exportfsm.csv",
+    "https://minjust.gov.ru/ru/extremist-materials/export/",
+)
+
 BOOK_MARKERS = (
     "книг", "брошюр", "печатн", "издан", "сборник",
     "повест", "сочинен", "учебн", "пособи", "диссертац"
@@ -131,6 +137,11 @@ def clean_csv_content(raw_bytes: bytes) -> set[str]:
     except UnicodeDecodeError:
         content = raw_bytes.decode("cp1251", errors="ignore")
 
+    # Игнорируем HTML-страницы заглушек, если сервер вернул не CSV
+    head_sample = content[:500].lower()
+    if "<!doctype html" in head_sample or "<html" in head_sample:
+        return set()
+
     quote_pattern = re.compile(r'(?:""|«|")([^"»]{5,120})(?:""|»|")')
     cleaned = set()
 
@@ -149,18 +160,18 @@ def clean_csv_content(raw_bytes: bytes) -> set[str]:
     return cleaned
 
 
-def sync_edition_to_db(raw_bytes: bytes):
+def sync_edition_to_db(raw_bytes: bytes) -> bool:
     file_hash = hashlib.sha256(raw_bytes).hexdigest()
     now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     with DB_LOCK, sqlite3.connect(DB_PATH) as conn:
         if conn.execute("SELECT 1 FROM editions_log WHERE file_hash = ?", (file_hash,)).fetchone():
             print(f"[DB] Редакция актуальна (хеш {file_hash[:10]}...).")
-            return
+            return True
 
         titles = clean_csv_content(raw_bytes)
         if not titles:
-            return
+            return False
 
         added_count = 0
         for t in titles:
@@ -178,23 +189,44 @@ def sync_edition_to_db(raw_bytes: bytes):
         )
         conn.commit()
         print(f"[DB] Загружена новая редакция: +{added_count} книг (всего в БД: {total}).")
+        return True
+
+
+def _download_with_tls_fallback(url: str) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (compatible; LibnoteFsemSync/1.0)"}
+    )
+    try:
+        ctx = ssl.create_default_context()
+        with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
+            return resp.read()
+    except ssl.SSLError:
+        # Минцифры/российские сертификаты могут отсутствовать в системном хранилище Python
+        unverified_ctx = ssl._create_unverified_context()
+        with urllib.request.urlopen(req, timeout=20, context=unverified_ctx) as resp:
+            return resp.read()
 
 
 def background_sync_worker():
-    url = "https://minjust.gov.ru"
-    ctx = ssl._create_unverified_context()
-
     while True:
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
-                raw_bytes = resp.read()
-            sync_edition_to_db(raw_bytes)
-        except Exception as e:
-            print(f"[DB] Ошибка загрузки с Минюста ({e}). Пробуем локальный fsem.csv...")
-            if os.path.exists("fsem.csv"):
+        synced = False
+        for url in MINJUST_FSEM_URLS:
+            try:
+                raw_bytes = _download_with_tls_fallback(url)
+                if sync_edition_to_db(raw_bytes):
+                    synced = True
+                    break
+            except Exception as e:
+                print(f"[DB] Не удалось загрузить реестр с {url}: {e}")
+
+        if not synced and os.path.exists("fsem.csv"):
+            try:
                 with open("fsem.csv", "rb") as f:
                     sync_edition_to_db(f.read())
+            except Exception as e:
+                print(f"[DB] Ошибка чтения локального fsem.csv: {e}")
+
         time.sleep(UPDATE_INTERVAL_SEC)
 
 
@@ -278,4 +310,3 @@ if __name__ == "__main__":
     server = HTTPServer((HOST, PORT), EncryptedFsemHandler)
     print(f"[FSEM] Защищённый Python-сервер с БД SQLite запущен на http://127.0.0.1:{PORT}")
     server.serve_forever()
-
