@@ -121,6 +121,8 @@ fun SavedBookEntity.toDomain(): SavedBook =
         book = toBook(),
         userNote = userNote,
         readingStatus = ReadingStatus.fromCode(readingStatus),
+        userRating = userRating,
         savedAtMillis = savedAtMillis,
         metadataUpdatedAtMillis = metadataUpdatedAtMillis
     )
+

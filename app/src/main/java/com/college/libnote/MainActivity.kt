@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
 
         val api = retrofit.create(GoogleBooksApi::class.java)
         val db = Room.databaseBuilder(applicationContext, LibnoteDatabase::class.java, "libnote.db")
-            .addMigrations(LibnoteDatabase.MIGRATION_1_2)
+            .addMigrations(LibnoteDatabase.MIGRATION_1_2, LibnoteDatabase.MIGRATION_4_5)
             .fallbackToDestructiveMigration(false)
             .build()
         val networkMonitor = NetworkMonitor(applicationContext)

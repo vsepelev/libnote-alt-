@@ -36,6 +36,7 @@ data class SavedBook(
     val book: Book,
     val userNote: String,
     val readingStatus: ReadingStatus? = null,
+    val userRating: Int? = null,
     val savedAtMillis: Long,
     val metadataUpdatedAtMillis: Long
 )

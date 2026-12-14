@@ -23,11 +23,17 @@ interface LibnoteDao {
     @Query("SELECT * FROM saved_books")
     suspend fun getAllSavedBooksOnce(): List<SavedBookEntity>
 
+    @Query("SELECT * FROM saved_books WHERE userRating IS NOT NULL")
+    suspend fun getRatedBooksOnce(): List<SavedBookEntity>
+
     @Query("SELECT * FROM saved_books WHERE bookId = :bookId LIMIT 1")
     suspend fun getSavedBookById(bookId: String): SavedBookEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSavedBook(book: SavedBookEntity)
+
+    @Query("UPDATE saved_books SET userRating = :rating WHERE bookId = :bookId")
+    suspend fun updateBookRating(bookId: String, rating: Int?)
 
     @Query("DELETE FROM saved_books WHERE bookId = :bookId")
     suspend fun deleteSavedBook(bookId: String)
@@ -43,7 +49,6 @@ interface LibnoteDao {
 
     @Query("DELETE FROM book_annotations WHERE bookId = :bookId AND pageIndex = :pageIndex AND isBookmark = 1")
     suspend fun removePageBookmark(bookId: String, pageIndex: Int)
-
 
     @Query("""
         UPDATE saved_books 

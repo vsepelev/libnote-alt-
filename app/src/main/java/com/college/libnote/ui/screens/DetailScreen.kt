@@ -20,6 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -51,8 +53,7 @@ fun DetailScreen(
     onBack: () -> Unit,
     onOpenOtherBook: (String) -> Unit,
     onOpenReader: (String) -> Unit
-)
-{
+) {
     val state by viewModel.detailState.collectAsState()
     val context = LocalContext.current
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
@@ -62,7 +63,6 @@ fun DetailScreen(
     val coverHeaderHeight = 290.dp
     val maxCollapsePx = with(LocalDensity.current) { coverHeaderHeight.toPx() }
 
-    // Прогресс схлопывания обложки: 0f — полностью видна, 1f — полностью скрыта
     val collapseFraction by remember {
         derivedStateOf {
             if (maxCollapsePx > 0f) (scrollState.value / maxCollapsePx).coerceIn(0f, 1f) else 0f
@@ -71,7 +71,6 @@ fun DetailScreen(
 
     val book = state.book
 
-    // Сбрасываем скролл и запускаем анимацию появления при открытии новой книги
     var coverAppeared by remember(book?.id) { mutableStateOf(false) }
     LaunchedEffect(book?.id) {
         if (book != null) {
@@ -145,7 +144,6 @@ fun DetailScreen(
                 .padding(pad)
                 .imePadding()
         ) {
-            // Слой 1: Крупная обложка, которая уменьшается и исчезает при скролле
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -174,7 +172,6 @@ fun DetailScreen(
                             scaleX = finalScale
                             scaleY = finalScale
                             alpha = scrollAlpha * entryAlpha
-                            // Лёгкий параллакс вверх при схлопывании
                             translationY = -scrollState.value * 0.3f
                         }
                         .shadow(elevation = 12.dp, shape = RoundedCornerShape(14.dp))
@@ -183,15 +180,12 @@ fun DetailScreen(
                 )
             }
 
-            // Слой 2: Прокручиваемый контент с описанием, наезжающий поверх обложки
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(scrollState)
             ) {
-
                 Spacer(modifier = Modifier.height(coverHeaderHeight - 16.dp))
-
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -363,7 +357,34 @@ fun DetailScreen(
                                 }
                             }
                         }
-
+                        Spacer(Modifier.height(18.dp))
+                        Text("Моя оценка", style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            for (star in 1..5) {
+                                val isSelected = (state.userRating ?: 0) >= star
+                                IconButton(
+                                    onClick = { viewModel.onDetailRatingChanged(star) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSelected) Icons.Default.Star else Icons.Default.StarBorder,
+                                        contentDescription = "Оценка $star из 5",
+                                        tint = if (isSelected) Color(0xFFFFB300) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = state.userRating?.let { "$it / 5" } ?: "Без оценки",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Spacer(Modifier.height(18.dp))
                         Text("Статус чтения", style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.height(6.dp))
@@ -376,7 +397,6 @@ fun DetailScreen(
                                 )
                             }
                         }
-
                         Spacer(Modifier.height(14.dp))
                         Text("Моя заметка", style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.height(6.dp))
