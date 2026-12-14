@@ -1,5 +1,12 @@
 package com.college.libnote.ui
 
+import android.app.Activity
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
+import com.college.libnote.ui.mascot.MascotEmotion
+import com.college.libnote.ui.mascot.MascotOverlay
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -46,6 +53,28 @@ fun LibnoteApp(
 
     val isDarkTheme by viewModel.isDarkTheme.collectAsState()
     val isThemeAnimating by viewModel.isThemeAnimating.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val showMascot by viewModel.showMascot.collectAsState()
+    val showBubbles by viewModel.showMascotBubbles.collectAsState()
+    val enableSfx by viewModel.enableMascotSfx.collectAsState()
+    val mascotState by viewModel.mascotState.collectAsState()
+    var isExiting by remember { mutableStateOf(false) }
+
+    val isAtRoot = navController.previousBackStackEntry == null
+    BackHandler(enabled = isAtRoot && showMascot) {
+        if (isExiting) {
+            (context as? Activity)?.finish()
+        } else {
+            isExiting = true
+            viewModel.triggerMascot(MascotEmotion.FAREWELL)
+            scope.launch {
+                delay(1900L)
+                (context as? Activity)?.finish()
+            }
+        }
+    }
     var themeButtonCenter by remember { mutableStateOf(Offset.Zero) }
 
     val showBottomBar = currentRoute in listOf("search", "popular", "upcoming", "shelf", "about")
@@ -186,6 +215,15 @@ fun LibnoteApp(
                     )
                 }
             }
+
+            MascotOverlay(
+                state = mascotState,
+                visible = showMascot,
+                showBubbles = showBubbles,
+                enableSfx = enableSfx,
+                onOneShotFinished = viewModel::resetMascotToIdle,
+                modifier = Modifier.align(Alignment.BottomEnd)
+            )
         }
     }
 }

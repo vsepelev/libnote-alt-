@@ -10,6 +10,8 @@ import com.college.libnote.data.repository.SearchResult
 import com.college.libnote.domain.model.Book
 import com.college.libnote.domain.model.ReadingStatus
 import com.college.libnote.domain.model.SavedBook
+import com.college.libnote.ui.mascot.MascotEmotion
+import com.college.libnote.ui.mascot.MascotUiState
 import com.college.libnote.util.BookTranslator
 import com.college.libnote.util.ContentFilter
 import com.college.libnote.util.NetworkMonitor
@@ -149,6 +151,78 @@ class LibnoteViewModel(
 
     private val _isThemeAnimating = MutableStateFlow(false)
     val isThemeAnimating: StateFlow<Boolean> = _isThemeAnimating.asStateFlow()
+
+    private val _showMascot = MutableStateFlow(prefs.getBoolean("show_mascot", true))
+    val showMascot: StateFlow<Boolean> = _showMascot.asStateFlow()
+
+    private val _showMascotBubbles = MutableStateFlow(prefs.getBoolean("show_mascot_bubbles", true))
+    val showMascotBubbles: StateFlow<Boolean> = _showMascotBubbles.asStateFlow()
+
+    private val _enableMascotSfx = MutableStateFlow(prefs.getBoolean("enable_mascot_sfx", true))
+    val enableMascotSfx: StateFlow<Boolean> = _enableMascotSfx.asStateFlow()
+
+    private val _mascotState = MutableStateFlow(MascotUiState())
+    val mascotState: StateFlow<MascotUiState> = _mascotState.asStateFlow()
+
+    private var mascotEventCounter = 0L
+
+    fun setShowMascot(enabled: Boolean) {
+        _showMascot.value = enabled
+        prefs.edit().putBoolean("show_mascot", enabled).apply()
+        if (!enabled) resetMascotToIdle()
+    }
+
+    fun setShowMascotBubbles(enabled: Boolean) {
+        _showMascotBubbles.value = enabled
+        prefs.edit().putBoolean("show_mascot_bubbles", enabled).apply()
+    }
+
+    fun setEnableMascotSfx(enabled: Boolean) {
+        _enableMascotSfx.value = enabled
+        prefs.edit().putBoolean("enable_mascot_sfx", enabled).apply()
+    }
+
+    fun triggerMascot(emotion: MascotEmotion, customBubble: String? = null) {
+        if (!_showMascot.value) return
+        mascotEventCounter++
+        _mascotState.value = MascotUiState(
+            emotion = emotion,
+            bubbleText = customBubble ?: emotion.defaultBubble,
+            eventId = mascotEventCounter
+        )
+    }
+
+    fun triggerMascotForStatus(status: ReadingStatus?) {
+        val emotion = when (status) {
+            ReadingStatus.DROPPED -> MascotEmotion.CRYING
+            ReadingStatus.PLANNED -> MascotEmotion.CURIOUS
+            ReadingStatus.READING -> MascotEmotion.HAPPY
+            ReadingStatus.COMPLETED -> MascotEmotion.CELEBRATE
+            null -> return
+        }
+        triggerMascot(emotion)
+    }
+
+    fun resetMascotToIdle() {
+        mascotEventCounter++
+        _mascotState.value = MascotUiState(
+            emotion = MascotEmotion.IDLE,
+            bubbleText = null,
+            eventId = mascotEventCounter
+        )
+    }
+
+    fun updateShelfBookStatus(savedBook: SavedBook, newStatus: ReadingStatus?) {
+        viewModelScope.launch {
+            repository.saveBookWithNoteAndStatus(
+                book = savedBook.book,
+                note = savedBook.userNote,
+                status = newStatus,
+                rating = savedBook.userRating
+            )
+            triggerMascotForStatus(newStatus)
+        }
+    }
 
     private var themeUnlockJob: Job? = null
 
@@ -435,6 +509,7 @@ class LibnoteViewModel(
                 forumDiscussions = com.college.libnote.util.ForumDiscussionResult(isChecking = loadedBook != null)
             )
             if (loadedBook != null) {
+                triggerMascot(MascotEmotion.INVITE_BOOK)
                 val availabilityDeferred = async {
                     com.college.libnote.util.StoreAvailabilityChecker
                         .checkAllStores(loadedBook.title, loadedBook.authors)
@@ -467,6 +542,7 @@ class LibnoteViewModel(
     }
     fun onReadingStatusChanged(clickedStatus: ReadingStatus) {
         val nextStatus = if (_detailState.value.readingStatus == clickedStatus) null else clickedStatus
+        triggerMascotForStatus(nextStatus)
         _detailState.update { it.copy(readingStatus = nextStatus, saveMessage = null) }
         val currentBook = _detailState.value.book ?: return
         if (_detailState.value.isSaved) {
@@ -517,6 +593,12 @@ class LibnoteViewModel(
                 rating = _detailState.value.userRating
             )
             _detailState.update { it.copy(isSaved = true, saveMessage = "Сохранено на полку") }
+            val st = _detailState.value.readingStatus
+            if (st != null) {
+                triggerMascotForStatus(st)
+            } else {
+                triggerMascot(MascotEmotion.CURIOUS, "Сохранила книгу на полку!")
+            }
         }
     }
     fun canTranslateCurrentBook(): Boolean {
