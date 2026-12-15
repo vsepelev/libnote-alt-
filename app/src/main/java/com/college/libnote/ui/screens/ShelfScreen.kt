@@ -86,7 +86,10 @@ fun ShelfScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                 Text("Книг в выбранной категории пока нет")
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 112.dp)
+            ) {
                 items(savedBooks, key = { it.book.id }) { item ->
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { onBookClick(item.book.id) },
@@ -104,9 +107,47 @@ fun ShelfScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                                 Column(Modifier.weight(1f)) {
                                     Text(item.book.title, fontWeight = FontWeight.Bold, maxLines = 2)
                                     Text(item.book.authors, style = MaterialTheme.typography.bodySmall)
-                                    item.readingStatus?.let { st ->
-                                        Spacer(Modifier.height(4.dp))
-                                        AssistChip(onClick = {}, label = { Text(st.label) })
+                                    var statusMenuExpanded by remember { mutableStateOf(false) }
+                                    Spacer(Modifier.height(4.dp))
+                                    Box {
+                                        AssistChip(
+                                            onClick = { statusMenuExpanded = true },
+                                            label = { Text(item.readingStatus?.label ?: "Выбрать статус") },
+                                            trailingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.ArrowDropDown,
+                                                    contentDescription = "Сменить статус",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        )
+                                        DropdownMenu(
+                                            expanded = statusMenuExpanded,
+                                            onDismissRequest = { statusMenuExpanded = false }
+                                        ) {
+                                            ReadingStatus.entries.forEach { status ->
+                                                DropdownMenuItem(
+                                                    text = { Text(status.label) },
+                                                    onClick = {
+                                                        statusMenuExpanded = false
+                                                        viewModel.updateShelfBookStatus(item, status)
+                                                    },
+                                                    trailingIcon = if (item.readingStatus == status) {
+                                                        { Icon(Icons.Default.Check, contentDescription = null) }
+                                                    } else null
+                                                )
+                                            }
+                                            if (item.readingStatus != null) {
+                                                HorizontalDivider()
+                                                DropdownMenuItem(
+                                                    text = { Text("Убрать статус") },
+                                                    onClick = {
+                                                        statusMenuExpanded = false
+                                                        viewModel.updateShelfBookStatus(item, null)
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 IconButton(onClick = { viewModel.deleteFromShelf(item.book.id) }) {
@@ -133,3 +174,4 @@ fun ShelfScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
         }
     }
 }
+

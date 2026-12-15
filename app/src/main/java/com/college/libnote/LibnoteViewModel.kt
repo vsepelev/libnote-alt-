@@ -476,8 +476,12 @@ class LibnoteViewModel(
         _searchQuery.value = newQuery
         searchJob?.cancel()
         if (newQuery.isBlank()) {
-            _searchState.value = SearchUiState.Empty
-            refreshRecommendations()
+            if (_selectedGenreFilters.value.isNotEmpty()) {
+                searchBySelectedGenres(_selectedGenreFilters.value)
+            } else {
+                _searchState.value = SearchUiState.Empty
+                refreshRecommendations()
+            }
             return
         }
         searchJob = viewModelScope.launch {
@@ -485,16 +489,42 @@ class LibnoteViewModel(
             executeSearch(newQuery)
         }
     }
+
     fun onChipOrSubmitSearch(query: String) {
         _searchQuery.value = query
         searchJob?.cancel()
         if (query.isBlank()) {
-            _searchState.value = SearchUiState.Empty
-            refreshRecommendations()
+            if (_selectedGenreFilters.value.isNotEmpty()) {
+                searchBySelectedGenres(_selectedGenreFilters.value)
+            } else {
+                _searchState.value = SearchUiState.Empty
+                refreshRecommendations()
+            }
             return
         }
         executeSearch(query)
     }
+
+    private fun searchBySelectedGenres(selected: Set<String>) {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _searchState.value = SearchUiState.Loading
+            val combinedQuery = selected.joinToString(" OR ") { "\"$it\"" }
+            when (val res = repository.searchBooks(combinedQuery, authorOnly = false)) {
+                is SearchResult.Success -> {
+                    val ranked = repository.rankBooksByShelfSimilarity(res.books)
+                    _similarBookIds.value = ranked.filter { it.second }.map { it.first.id }.toSet()
+                    _searchState.value = SearchUiState.Success(
+                        ranked.map { it.first }, res.isFromCache, res.lastUpdatedMillis, res.isStale
+                    )
+                }
+                SearchResult.Empty -> _searchState.value = SearchUiState.Empty
+                SearchResult.NoCacheOffline -> _searchState.value = SearchUiState.NoCacheOffline
+                is SearchResult.Error -> _searchState.value = SearchUiState.Error(res.message)
+            }
+        }
+    }
+
     private fun executeSearch(query: String) {
         viewModelScope.launch {
             if (!ContentFilter.isQueryAllowedLocal(query)) {

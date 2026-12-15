@@ -16,6 +16,8 @@ import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,7 +26,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.college.libnote.LibnoteViewModel
-
 
 private data class SourceLinkItem(
     val title: String,
@@ -35,6 +36,9 @@ private data class SourceLinkItem(
 @Composable
 fun AboutScreen(viewModel: LibnoteViewModel) {
     val context = LocalContext.current
+    val showMascot by viewModel.showMascot.collectAsState()
+    val showBubbles by viewModel.showMascotBubbles.collectAsState()
+    val enableSfx by viewModel.enableMascotSfx.collectAsState()
 
     fun openSourceUrl(url: String) {
         try {
@@ -175,6 +179,97 @@ fun AboutScreen(viewModel: LibnoteViewModel) {
         }
 
         Text(
+            text = "Настройки",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Показывать маскота",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Анимированный помощник в правом нижнем углу",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = showMascot,
+                        onCheckedChange = viewModel::setShowMascot
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Текстовые облачка (бабблы)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Короткие реплики при действиях с книгами",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = showBubbles,
+                        onCheckedChange = viewModel::setShowMascotBubbles,
+                        enabled = showMascot
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Звуковые эффекты (SFX)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Короткие звуки реакций маскота",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = enableSfx,
+                        onCheckedChange = viewModel::setEnableMascotSfx,
+                        enabled = showMascot
+                    )
+                }
+            }
+        }
+
+        Text(
             text = "Используемые источники данных",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold
@@ -201,7 +296,7 @@ fun AboutScreen(viewModel: LibnoteViewModel) {
             onOpenUrl = ::openSourceUrl
         )
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(96.dp))
     }
 }
 
