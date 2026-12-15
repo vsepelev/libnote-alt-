@@ -37,9 +37,15 @@ import com.college.libnote.SearchSortOrder
 import com.college.libnote.SearchUiState
 import com.college.libnote.YearPeriodFilter
 import com.college.libnote.domain.model.Book
-import com.college.libnote.util.GenreUtils
 import java.text.SimpleDateFormat
 import java.util.*
+import android.app.Activity
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.ui.platform.LocalContext
+import com.college.libnote.ui.mascot.MascotEmotion
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -58,6 +64,9 @@ fun SearchScreen(
     val isOnline by viewModel.isOnline.collectAsState()
     val isDarkTheme by viewModel.isDarkTheme.collectAsState()
     val filters by viewModel.searchFilters.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val showMascot by viewModel.showMascot.collectAsState()
     var showFilterPanel by remember { mutableStateOf(false) }
 
     var themeButtonCenter by remember { mutableStateOf(Offset.Zero) }
@@ -68,7 +77,22 @@ fun SearchScreen(
         label = "themeIconRotation"
     )
 
-    val genreOptions = GenreUtils.SEARCH_GENRE_OPTIONS
+    val genreOptions = remember {
+        listOf(
+            "Художественная литература",
+            "История",
+            "Наука",
+            "Программирование и IT",
+            "Философия",
+            "Психология",
+            "Экономика",
+            "Биографии",
+            "Поэзия",
+            "Искусство",
+            "Медицина",
+            "Право"
+        )
+    }
 
     LaunchedEffect(Unit) {
         if (query.isBlank() && selectedGenres.isEmpty()) {
@@ -83,6 +107,27 @@ fun SearchScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Libnote", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+            IconButton(
+                onClick = {
+                    if (showMascot) {
+                        viewModel.triggerMascot(MascotEmotion.FAREWELL)
+                        scope.launch {
+                            delay(1900L)
+                            (context as? Activity)?.finish()
+                        }
+                    } else {
+                        (context as? Activity)?.finish()
+                    }
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                    contentDescription = "Выйти из приложения",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val statusText = when {
                     !isOnline -> "Офлайн"
@@ -475,7 +520,7 @@ private fun applyDeepFilters(
 ): List<Book> {
     val filtered = books.filter { book ->
         val matchesGenre = selectedGenres.isEmpty() || book.categories.any { raw ->
-            val ru = GenreUtils.translateGenreToRu(raw)
+            val ru = LibnoteViewModel.translateGenreToRu(raw)
             selectedGenres.any { sel ->
                 ru.equals(sel, ignoreCase = true) || raw.equals(sel, ignoreCase = true)
             }

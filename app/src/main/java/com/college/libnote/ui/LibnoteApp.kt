@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,6 +29,7 @@ import com.college.libnote.ui.mascot.MascotOverlay
 import com.college.libnote.ui.screens.AboutScreen
 import com.college.libnote.ui.screens.BookReaderScreen
 import com.college.libnote.ui.screens.DetailScreen
+import com.college.libnote.ui.screens.MoviesScreen
 import com.college.libnote.ui.screens.PopularScreen
 import com.college.libnote.ui.screens.SearchScreen
 import com.college.libnote.ui.screens.ShelfScreen
@@ -54,7 +56,7 @@ fun LibnoteApp(
     val mascotState by viewModel.mascotState.collectAsState()
     var isExiting by remember { mutableStateOf(false) }
 
-    val showBottomBar = currentRoute in listOf("search", "popular", "upcoming", "shelf", "about")
+    val showBottomBar = currentRoute in listOf("search", "popular", "upcoming", "movies", "shelf", "about")
 
     fun navigateToTab(route: String) {
         if (currentRoute == route) return
@@ -101,6 +103,12 @@ fun LibnoteApp(
                         onClick = { navigateToTab("upcoming") },
                         icon = { Icon(Icons.Default.NewReleases, contentDescription = "Новинки") },
                         label = { Text("Новинки", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                    )
+                    NavigationBarItem(
+                        selected = currentRoute == "movies",
+                        onClick = { navigateToTab("movies") },
+                        icon = { Icon(Icons.Default.Videocam, contentDescription = "Фильмы") },
+                        label = { Text("Фильмы", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                     NavigationBarItem(
                         selected = currentRoute == "shelf",
@@ -151,6 +159,9 @@ fun LibnoteApp(
                         onBookClick = { bookId -> navController.navigate("detail/$bookId") }
                     )
                 }
+                composable("movies") {
+                    MoviesScreen(viewModel = viewModel)
+                }
                 composable("shelf") {
                     ShelfScreen(
                         viewModel = viewModel,
@@ -176,10 +187,8 @@ fun LibnoteApp(
                 composable(
                     route = "reader/{bookId}",
                     arguments = listOf(navArgument("bookId") { type = NavType.StringType })
-                ) { backStack ->
-                    val bookId = backStack.arguments?.getString("bookId") ?: return@composable
+                ) {
                     BookReaderScreen(
-                        bookId = bookId,
                         viewModel = viewModel,
                         onBack = { navController.popBackStack() }
                     )

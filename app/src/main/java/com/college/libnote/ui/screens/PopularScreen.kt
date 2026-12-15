@@ -30,7 +30,6 @@ import com.college.libnote.LibnoteViewModel
 import com.college.libnote.PopularPeriod
 import com.college.libnote.PopularSource
 import com.college.libnote.data.repository.PopularBookItem
-import com.college.libnote.util.GenreUtils
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -45,7 +44,19 @@ fun PopularScreen(
     val isLoading by viewModel.isLoadingPopular.collectAsState()
     var showFilters by remember { mutableStateOf(false) }
 
-    val categories = GenreUtils.POPULAR_CATEGORIES
+    val categories = remember {
+        listOf(
+            "Художественная литература",
+            "История",
+            "Наука",
+            "Психология",
+            "Философия",
+            "Программирование и IT",
+            "Экономика",
+            "Биографии",
+            "Поэзия"
+        )
+    }
 
     LaunchedEffect(Unit) {
         if (popularBooks.isEmpty()) {
@@ -139,28 +150,22 @@ fun PopularScreen(
         }
 
         // 2. Раскрывающаяся и скрывающаяся панель фильтров (как в поиске)
-        // 2. Раскрывающаяся и скрывающаяся панель фильтров (как в поиске)
         AnimatedVisibility(visible = showFilters) {
             Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                 )
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Настройка рейтинга",
+                            "Настройка рейтинга",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -178,7 +183,7 @@ fun PopularScreen(
                     }
 
                     Text(
-                        text = "Источник рейтинга:",
+                        "Источник рейтинга:",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -193,11 +198,8 @@ fun PopularScreen(
                     }
 
                     Text(
-                        text = if (selectedCategories.isEmpty()) {
-                            "Категории (можно выбрать несколько):"
-                        } else {
-                            "Сравнение категорий (${selectedCategories.size}):"
-                        },
+                        text = if (selectedCategories.isEmpty()) "Категории (можно выбрать несколько):"
+                        else "Сравнение категорий (${selectedCategories.size}):",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -214,13 +216,7 @@ fun PopularScreen(
                                 onClick = { viewModel.togglePopularCategory(cat) },
                                 label = { Text(cat, style = MaterialTheme.typography.labelSmall) },
                                 leadingIcon = if (isSelected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
+                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
                                 } else null
                             )
                         }
@@ -237,25 +233,13 @@ fun PopularScreen(
             }
         } else if (popularBooks.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(horizontal = 24.dp)
-                ) {
-                    Text(
-                        text = "По выбранным категориям книги не найдены. Попробуйте добавить ещё категории или сменить источник.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FilledTonalButton(onClick = { viewModel.loadPopularBooks() }) {
-                        Text("Повторить загрузку")
-                    }
-                }
+                Text(
+                    "По выбранным категориям книги не найдены. Попробуйте добавить ещё категории или сменить источник.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         } else {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 112.dp)
-            ) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 itemsIndexed(popularBooks, key = { _, item -> item.book.id }) { index, item ->
                     PopularBookCard(
                         rank = index + 1,
@@ -265,7 +249,6 @@ fun PopularScreen(
                 }
             }
         }
-
     }
 }
 @Composable

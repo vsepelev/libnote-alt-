@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.college.libnote.LibnoteViewModel
 import com.college.libnote.data.repository.PopularBookItem
-import java.time.Year
 
 @Composable
 fun UpcomingScreen(
@@ -35,7 +34,6 @@ fun UpcomingScreen(
     val translatedMap by viewModel.translatedUpcomingMap.collectAsState()
     val showTranslated by viewModel.showTranslatedUpcoming.collectAsState()
     val isTranslating by viewModel.isTranslatingUpcoming.collectAsState()
-    val nextYear = remember { Year.now().value + 1 }
 
     LaunchedEffect(Unit) {
         if (upcomingBooks.isEmpty()) {
@@ -69,7 +67,7 @@ fun UpcomingScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Ожидаемые книги на $nextYear год",
+                        text = "Ожидаемые книги на 2027 год",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -115,22 +113,13 @@ fun UpcomingScreen(
             }
         } else if (upcomingBooks.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        "Не удалось загрузить список новинок. Проверьте подключение к сети.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FilledTonalButton(onClick = { viewModel.loadUpcomingBooks() }) {
-                        Text("Повторить загрузку")
-                    }
-                }
+                Text(
+                    "Не удалось загрузить список новинок. Проверьте подключение к сети.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         } else {
-
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 112.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(upcomingBooks, key = { it.book.id }) { item ->
                     val displayDescription = if (showTranslated) {
                         translatedMap[item.book.id] ?: item.book.description
@@ -223,4 +212,3 @@ private fun UpcomingBookCard(
         }
     }
 }
-

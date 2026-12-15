@@ -3,7 +3,6 @@ package com.college.libnote.ui.screens
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,59 +20,37 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.college.libnote.LibnoteViewModel
-import com.college.libnote.data.local.BookAnnotationEntity
 import com.college.libnote.util.PublicBookTextLoader
 import kotlinx.coroutines.launch
 
-private data class ReaderPageSlice(
-    val text: String,
-    val startChar: Int,
-    val endChar: Int
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BookReaderScreen(
-    bookId: String,
-    viewModel: LibnoteViewModel,
-    onBack: () -> Unit
-) {
+fun BookReaderScreen(viewModel: LibnoteViewModel, onBack: () -> Unit) {
     val detailState by viewModel.detailState.collectAsState()
     val annotations by viewModel.activeBookAnnotations.collectAsState()
-    val book = detailState.book?.takeIf { it.id == bookId }
+    val book = detailState.book
 
-    var fullText by remember(bookId) { mutableStateOf<String?>(null) }
-    var isLoading by remember(bookId) { mutableStateOf(true) }
-    var errorMessage by remember(bookId) { mutableStateOf<String?>(null) }
+    var fullText by remember { mutableStateOf<String?>(null) }
+    var isLoading by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     var fontSizeSp by remember { mutableIntStateOf(16) }
-    var anchorCharOffset by remember(bookId) { mutableIntStateOf(0) }
 
+    // Состояния для диалога выбора конкретного фрагмента / удаления пометки
     var dialogParagraphText by remember { mutableStateOf<String?>(null) }
-    var dialogExistingAnnotations by remember { mutableStateOf<List<BookAnnotationEntity>>(emptyList()) }
-    var selectedAnnotationToEdit by remember { mutableStateOf<BookAnnotationEntity?>(null) }
     var selectedQuoteDraft by remember { mutableStateOf("") }
     var noteCommentDraft by remember { mutableStateOf("") }
+    var existingAnnotationForPara by remember {
+        mutableStateOf<com.college.libnote.data.local.BookAnnotationEntity?>(null)
+    }
 
     var showAnnotationsSheet by remember { mutableStateOf(false) }
     var annotationSearchQuery by remember { mutableStateOf("") }
 
     val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(bookId) {
-        viewModel.setActiveReaderBook(bookId)
-        if (detailState.book?.id != bookId && !detailState.isLoading) {
-            viewModel.loadBookDetail(bookId)
-        }
-    }
-
-    LaunchedEffect(book?.id, detailState.isLoading) {
-        if (detailState.isLoading) return@LaunchedEffect
-        val currentBook = book
-        if (currentBook == null) {
-            errorMessage = "Не удалось загрузить данные книги"
-            isLoading = false
-            return@LaunchedEffect
-        }
+    LaunchedEffect(book?.id) {
+        val currentBook = book ?: return@LaunchedEffect
+        viewModel.setActiveReaderBook(currentBook.id)
         isLoading = true
         errorMessage = null
         val res = PublicBookTextLoader.fetchFullText(currentBook.title, currentBook.authors)
@@ -97,7 +74,7 @@ fun BookReaderScreen(
             fontSizeSp <= 18 -> 920
             else -> 750
         }
-        val result = mutableListOf<ReaderPageSlice>()
+        val result = mutableListOf<String>()
         var idx = 0
         while (idx < text.length) {
             var end = (idx + charsPerPage).coerceAtMost(text.length)
@@ -109,56 +86,15 @@ fun BookReaderScreen(
                     end = splitAt + 1
                 }
             }
-            result.add(
-                ReaderPageSlice(
-                    text = text.substring(idx, end).trim(),
-                    startChar = idx,
-                    endChar = end
-                )
-            )
+            result.add(text.substring(idx, end).trim())
             idx = end
         }
         result
     }
 
-    fun resolveLivePageForAnnotation(item: BookAnnotationEntity): Int {
-        if (pages.isEmpty()) return 0
-        if (!item.isBookmark && item.quoteText.isNotBlank() && fullText != null) {
-            val charPos = fullText!!.indexOf(item.quoteText, ignoreCase = true)
-            if (charPos >= 0) {
-                val foundIdx = pages.indexOfFirst { charPos in it.startChar until it.endChar }
-                if (foundIdx >= 0) return foundIdx
-            }
-        }
-        val oldTotal = item.totalPagesSnapshot.coerceAtLeast(1)
-        val scaled = ((item.pageIndex.toFloat() / oldTotal.toFloat()) * pages.size.toFloat()).toInt()
-        return scaled.coerceIn(0, pages.lastIndex)
-    }
-
     val pagerState = androidx.compose.foundation.pager.rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
     val currentPage = pagerState.currentPage
-
-    // При смене размера шрифта восстанавливаем страницу по anchorCharOffset
-    LaunchedEffect(pages) {
-        if (pages.isNotEmpty() && anchorCharOffset > 0) {
-            val targetIdx = pages.indexOfFirst { anchorCharOffset in it.startChar until it.endChar }
-                .takeIf { it >= 0 } ?: 0
-            if (pagerState.currentPage != targetIdx) {
-                pagerState.scrollToPage(targetIdx)
-            }
-        }
-    }
-
-    LaunchedEffect(pagerState.currentPage, pages) {
-        pages.getOrNull(pagerState.currentPage)?.let { slice ->
-            anchorCharOffset = slice.startChar
-        }
-    }
-
-    val currentBookmark = remember(annotations, currentPage, pages) {
-        annotations.firstOrNull { it.isBookmark && resolveLivePageForAnnotation(it) == currentPage }
-    }
-    val isCurrentPageBookmarked = currentBookmark != null
+    val isCurrentPageBookmarked = annotations.any { it.isBookmark && it.pageIndex == currentPage }
 
     Scaffold(
         topBar = {
@@ -179,12 +115,7 @@ fun BookReaderScreen(
                     if (pages.isNotEmpty() && book != null) {
                         IconButton(
                             onClick = {
-                                val existing = currentBookmark
-                                if (existing != null) {
-                                    viewModel.removeAnnotation(existing.id)
-                                } else {
-                                    viewModel.toggleBookmark(book.id, currentPage, pages.size, false)
-                                }
+                                viewModel.toggleBookmark(book.id, currentPage, pages.size, isCurrentPageBookmarked)
                             }
                         ) {
                             Icon(
@@ -222,9 +153,6 @@ fun BookReaderScreen(
                 pages.isNotEmpty() -> {
                     val highlightBgColor = MaterialTheme.colorScheme.tertiaryContainer
                     val highlightTextColor = MaterialTheme.colorScheme.onTertiaryContainer
-                    val allQuoteAnnotations = remember(annotations) {
-                        annotations.filter { !it.isBookmark && it.quoteText.isNotBlank() }
-                    }
 
                     Column(modifier = Modifier.fillMaxSize()) {
                         androidx.compose.foundation.pager.HorizontalPager(
@@ -232,8 +160,9 @@ fun BookReaderScreen(
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         ) { pageIndex ->
                             val paragraphs = remember(pages[pageIndex]) {
-                                pages[pageIndex].text.split("\n").filter { it.isNotBlank() }
+                                pages[pageIndex].split("\n").filter { it.isNotBlank() }
                             }
+                            val pageHighlights = annotations.filter { !it.isBookmark && it.pageIndex == pageIndex }
 
                             Column(
                                 modifier = Modifier
@@ -243,16 +172,18 @@ fun BookReaderScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = "Нажмите на абзац, чтобы выбрать фразу для пометки или изменить существующую",
+                                    text = "Нажмите на абзац, чтобы выбрать фразу для пометки или удалить существующую",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
 
                                 paragraphs.forEach { para ->
-                                    val matchingAnnotations = allQuoteAnnotations.filter {
-                                        para.contains(it.quoteText, ignoreCase = true)
+                                    // Находим пометки, относящиеся к этому абзацу
+                                    val matchingAnnotations = pageHighlights.filter {
+                                        it.quoteText.isNotBlank() && para.contains(it.quoteText, ignoreCase = true)
                                     }
 
+                                    // Подсвечиваем ТОЛЬКО выбранные фразы внутри абзаца, а не весь абзац
                                     val styledParagraph = remember(para, matchingAnnotations, highlightBgColor) {
                                         androidx.compose.ui.text.buildAnnotatedString {
                                             append(para)
@@ -281,13 +212,13 @@ fun BookReaderScreen(
                                             .fillMaxWidth()
                                             .clickable {
                                                 dialogParagraphText = para
-                                                dialogExistingAnnotations = matchingAnnotations
                                                 val firstExisting = matchingAnnotations.firstOrNull()
-                                                selectedAnnotationToEdit = firstExisting
+                                                existingAnnotationForPara = firstExisting
                                                 if (firstExisting != null) {
                                                     selectedQuoteDraft = firstExisting.quoteText
                                                     noteCommentDraft = firstExisting.comment
                                                 } else {
+// По умолчанию предлагаем первое предложение абзаца
                                                     val firstSentence = para
                                                         .split(Regex("(?<=[.!?])\\s+"))
                                                         .firstOrNull { it.isNotBlank() }
@@ -369,7 +300,7 @@ fun BookReaderScreen(
             }
         }
     }
-
+// Диалог выбора точного предложения/фрагмента и удаления существующей пометки
     if (dialogParagraphText != null && book != null) {
         val sentences = remember(dialogParagraphText) {
             dialogParagraphText!!
@@ -381,7 +312,7 @@ fun BookReaderScreen(
             onDismissRequest = { dialogParagraphText = null },
             title = {
                 Text(
-                    if (selectedAnnotationToEdit != null)
+                    if (existingAnnotationForPara != null)
                         "Пометка на стр. ${currentPage + 1}"
                     else
                         "Выделить фрагмент (стр. ${currentPage + 1})"
@@ -392,40 +323,6 @@ fun BookReaderScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (dialogExistingAnnotations.isNotEmpty()) {
-                        Text("Пометки в этом абзаце:", style = MaterialTheme.typography.labelMedium)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(dialogExistingAnnotations, key = { it.id }) { existing ->
-                                FilterChip(
-                                    selected = selectedAnnotationToEdit?.id == existing.id,
-                                    onClick = {
-                                        selectedAnnotationToEdit = existing
-                                        selectedQuoteDraft = existing.quoteText
-                                        noteCommentDraft = existing.comment
-                                    },
-                                    label = {
-                                        Text(
-                                            existing.quoteText.take(22) + if (existing.quoteText.length > 22) "…" else "",
-                                            maxLines = 1
-                                        )
-                                    }
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = selectedAnnotationToEdit == null,
-                                    onClick = {
-                                        selectedAnnotationToEdit = null
-                                        val firstSentence = sentences.firstOrNull() ?: dialogParagraphText!!.take(80)
-                                        selectedQuoteDraft = firstSentence
-                                        noteCommentDraft = ""
-                                    },
-                                    label = { Text("+ Новая") }
-                                )
-                            }
-                        }
-                    }
-
                     if (sentences.size > 1) {
                         Text("Выберите предложение из абзаца:", style = MaterialTheme.typography.labelMedium)
                         sentences.forEach { sentence ->
@@ -461,7 +358,8 @@ fun BookReaderScreen(
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2
                     )
-                    selectedAnnotationToEdit?.let { existing ->
+// Кнопка удаления пометки прямо из текста
+                    existingAnnotationForPara?.let { existing ->
                         OutlinedButton(
                             onClick = {
                                 viewModel.removeAnnotation(existing.id)
@@ -480,7 +378,8 @@ fun BookReaderScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        selectedAnnotationToEdit?.let { viewModel.removeAnnotation(it.id) }
+// Если редактировали существующую — сначала удаляем старую версию
+                        existingAnnotationForPara?.let { viewModel.removeAnnotation(it.id) }
                         viewModel.saveTextAnnotation(
                             bookId = book.id,
                             pageIndex = currentPage,
@@ -502,7 +401,6 @@ fun BookReaderScreen(
             }
         )
     }
-
     if (showAnnotationsSheet) {
         ModalBottomSheet(onDismissRequest = { showAnnotationsSheet = false }) {
             Column(
@@ -529,17 +427,14 @@ fun BookReaderScreen(
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp)
                 )
-                val resolvedItems = remember(annotations, pages, fullText) {
-                    annotations.map { it to resolveLivePageForAnnotation(it) }
-                }
-                val filteredAnnotations = remember(resolvedItems, annotationSearchQuery) {
+                val filteredAnnotations = remember(annotations, annotationSearchQuery) {
                     val q = annotationSearchQuery.trim().lowercase()
-                    if (q.isEmpty()) resolvedItems
-                    else resolvedItems.filter { (item, livePage) ->
-                        item.comment.lowercase().contains(q) ||
-                                item.quoteText.lowercase().contains(q) ||
-                                "стр ${livePage + 1}".contains(q) ||
-                                (livePage + 1).toString() == q
+                    if (q.isEmpty()) annotations
+                    else annotations.filter {
+                        it.comment.lowercase().contains(q) ||
+                                it.quoteText.lowercase().contains(q) ||
+                                "стр ${it.pageIndex + 1}".contains(q) ||
+                                (it.pageIndex + 1).toString() == q
                     }
                 }
                 if (filteredAnnotations.isEmpty()) {
@@ -553,14 +448,15 @@ fun BookReaderScreen(
                         modifier = Modifier.heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(filteredAnnotations, key = { it.first.id }) { (item, livePage) ->
+                        items(filteredAnnotations, key = { it.id }) { item ->
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
                                         showAnnotationsSheet = false
+                                        val targetPage = item.pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                                         coroutineScope.launch {
-                                            pagerState.scrollToPage(livePage)
+                                            pagerState.scrollToPage(targetPage)
                                         }
                                     },
                                 shape = RoundedCornerShape(10.dp)
@@ -577,7 +473,7 @@ fun BookReaderScreen(
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            text = "Страница ${livePage + 1}",
+                                            text = "Страница ${item.pageIndex + 1}",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.primary
