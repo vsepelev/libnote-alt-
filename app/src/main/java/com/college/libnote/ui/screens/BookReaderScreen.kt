@@ -22,6 +22,9 @@ import androidx.compose.ui.unit.sp
 import com.college.libnote.LibnoteViewModel
 import com.college.libnote.util.PublicBookTextLoader
 import kotlinx.coroutines.launch
+import com.college.libnote.ui.mascot.MascotEmotion
+import com.college.libnote.ui.mascot.MascotOverlay
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -29,6 +32,11 @@ fun BookReaderScreen(viewModel: LibnoteViewModel, onBack: () -> Unit) {
     val detailState by viewModel.detailState.collectAsState()
     val annotations by viewModel.activeBookAnnotations.collectAsState()
     val book = detailState.book
+    val showMascot by viewModel.showMascot.collectAsState()
+    val showBubbles by viewModel.showMascotBubbles.collectAsState()
+    val enableSfx by viewModel.enableMascotSfx.collectAsState()
+    val mascotState by viewModel.mascotState.collectAsState()
+
 
     var fullText by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(true) }
@@ -58,6 +66,7 @@ fun BookReaderScreen(viewModel: LibnoteViewModel, onBack: () -> Unit) {
             onSuccess = { text ->
                 fullText = text
                 isLoading = false
+                viewModel.triggerMascot(MascotEmotion.INVITE_BOOK, "Приятного чтения!")
             },
             onFailure = { err ->
                 errorMessage = err.message ?: "Текст произведения недоступен"
@@ -167,8 +176,9 @@ fun BookReaderScreen(viewModel: LibnoteViewModel, onBack: () -> Unit) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = 20.dp, vertical = 12.dp)
-                                    .verticalScroll(rememberScrollState()),
+                                    .verticalScroll(rememberScrollState())
+                                    // Отступ bottom = 116.dp позволяет докрутить последний абзац выше маскота
+                                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 116.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
@@ -178,12 +188,10 @@ fun BookReaderScreen(viewModel: LibnoteViewModel, onBack: () -> Unit) {
                                 )
 
                                 paragraphs.forEach { para ->
-                                    // Находим пометки, относящиеся к этому абзацу
                                     val matchingAnnotations = pageHighlights.filter {
                                         it.quoteText.isNotBlank() && para.contains(it.quoteText, ignoreCase = true)
                                     }
 
-                                    // Подсвечиваем ТОЛЬКО выбранные фразы внутри абзаца, а не весь абзац
                                     val styledParagraph = remember(para, matchingAnnotations, highlightBgColor) {
                                         androidx.compose.ui.text.buildAnnotatedString {
                                             append(para)
@@ -218,7 +226,6 @@ fun BookReaderScreen(viewModel: LibnoteViewModel, onBack: () -> Unit) {
                                                     selectedQuoteDraft = firstExisting.quoteText
                                                     noteCommentDraft = firstExisting.comment
                                                 } else {
-// По умолчанию предлагаем первое предложение абзаца
                                                     val firstSentence = para
                                                         .split(Regex("(?<=[.!?])\\s+"))
                                                         .firstOrNull { it.isNotBlank() }

@@ -2,6 +2,7 @@ package com.college.libnote.ui
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -19,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
@@ -57,6 +59,13 @@ fun LibnoteApp(
     var isExiting by remember { mutableStateOf(false) }
 
     val showBottomBar = currentRoute in listOf("search", "popular", "upcoming", "movies", "shelf", "about")
+    val isReaderScreen = currentRoute?.startsWith("reader/") == true
+
+    // На экране чтения поднимаем маскота выше нижней панели перелистывания страниц
+    val mascotBottomPadding by animateDpAsState(
+        targetValue = if (isReaderScreen) 96.dp else 0.dp,
+        label = "mascotBottomPadding"
+    )
 
     fun navigateToTab(route: String) {
         if (currentRoute == route) return
@@ -201,7 +210,9 @@ fun LibnoteApp(
                 showBubbles = showBubbles,
                 enableSfx = enableSfx,
                 onOneShotFinished = viewModel::resetMascotToIdle,
-                modifier = Modifier.align(Alignment.BottomEnd)
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(bottom = mascotBottomPadding)
             )
         }
     }

@@ -2,7 +2,7 @@ package com.college.libnote.ui.theme
 
 import android.app.Activity
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -351,7 +351,8 @@ fun LibnoteTheme(
     var isAnimating by remember { mutableStateOf(false) }
     var waveParams by remember { mutableStateOf(generateStarPaletteWaveParams(darkTheme)) }
     var flowStreams by remember { mutableStateOf(generateFlowStreamWaves(darkTheme)) }
-    val smoothEasing = remember { CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f) }
+    val smoothEasing = remember { LinearEasing }
+
     LaunchedEffect(darkTheme) {
         if (darkTheme != baseDarkTheme && !isAnimating) {
             waveParams = generateStarPaletteWaveParams(darkTheme)
@@ -361,7 +362,7 @@ fun LibnoteTheme(
                 waveProgress.snapTo(0f)
                 waveProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 2350, easing = smoothEasing)
+                    animationSpec = tween(durationMillis = 1500, easing = smoothEasing)
                 )
             } finally {
                 baseDarkTheme = darkTheme
