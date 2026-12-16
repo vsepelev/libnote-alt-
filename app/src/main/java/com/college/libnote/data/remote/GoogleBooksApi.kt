@@ -10,7 +10,7 @@ interface GoogleBooksApi {
         @Query("q") query: String,
         @Query("maxResults") maxResults: Int = 20,
         @Query("orderBy") orderBy: String? = null,
-        @Query("key") apiKey: String
+        @Query("key") apiKey: String = ""
     ): VolumesResponseDto
 
     @GET("volumes/{volumeId}")
@@ -19,4 +19,3 @@ interface GoogleBooksApi {
         @Query("key") apiKey: String
     ): VolumeItemDto
 }
-

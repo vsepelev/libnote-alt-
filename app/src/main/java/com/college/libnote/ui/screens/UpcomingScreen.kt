@@ -120,8 +120,12 @@ fun UpcomingScreen(
             }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(upcomingBooks, key = { it.book.id }) { item ->
-                    val displayDescription = if (showTranslated) {
+                items(
+                    items = upcomingBooks,
+                    key = { it.book.id },
+                    contentType = { "upcoming_book" }
+                ) { item ->
+                val displayDescription = if (showTranslated) {
                         translatedMap[item.book.id] ?: item.book.description
                     } else {
                         item.book.description
@@ -151,7 +155,11 @@ private fun UpcomingBookCard(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AsyncImage(
-                    model = book.thumbnailUrl,
+                    model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                        .data(book.thumbnailUrl) // на Полке: saved.book.thumbnailUrl; в Топе/Новинках: item.book.thumbnailUrl
+                        .size(220, 330)
+                        .crossfade(false)
+                        .build(),
                     contentDescription = book.title,
                     modifier = Modifier
                         .size(62.dp, 86.dp)

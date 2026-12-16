@@ -20,6 +20,34 @@ class MainActivity : ComponentActivity() {
 
         val app = application as LibnoteApplication
 
+        val httpCache = okhttp3.Cache(
+            directory = applicationContext.cacheDir.resolve("http_cache"),
+            maxSize = 25L * 1024 * 1024 // 25 МБ бесплатного HTTP-кэша
+        )
+
+        val sharedOkHttp = okhttp3.OkHttpClient.Builder()
+            .cache(httpCache)
+            .connectionPool(okhttp3.ConnectionPool(10, 5, java.util.concurrent.TimeUnit.MINUTES))
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+
+        val imageLoader = coil.ImageLoader.Builder(applicationContext)
+            .okHttpClient(sharedOkHttp)
+            .memoryCache {
+                coil.memory.MemoryCache.Builder(applicationContext)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                coil.disk.DiskCache.Builder()
+                    .directory(applicationContext.cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(50L * 1024 * 1024) // 50 МБ кэша обложек
+                    .build()
+            }
+            .build()
+        coil.Coil.setImageLoader(imageLoader)
+
         setContent {
             val vm: LibnoteViewModel = viewModel(
                 factory = LibnoteViewModel.Factory(

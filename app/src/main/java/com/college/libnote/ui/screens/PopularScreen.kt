@@ -240,7 +240,11 @@ fun PopularScreen(
             }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                itemsIndexed(popularBooks, key = { _, item -> item.book.id }) { index, item ->
+                itemsIndexed(
+                    items = popularBooks,
+                    key = { _, item -> item.book.id },
+                    contentType = { _, _ -> "popular_book" }
+                ) { index, item ->
                     PopularBookCard(
                         rank = index + 1,
                         item = item,
@@ -282,7 +286,11 @@ private fun PopularBookCard(
             }
             Spacer(Modifier.width(10.dp))
             AsyncImage(
-                model = book.thumbnailUrl,
+                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                    .data(book.thumbnailUrl) // на Полке: saved.book.thumbnailUrl; в Топе/Новинках: item.book.thumbnailUrl
+                    .size(220, 330)
+                    .crossfade(false)
+                    .build(),
                 contentDescription = book.title,
                 modifier = Modifier
                     .size(54.dp, 74.dp)

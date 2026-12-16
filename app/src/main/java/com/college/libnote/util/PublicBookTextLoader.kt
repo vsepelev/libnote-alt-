@@ -1,7 +1,11 @@
 package com.college.libnote.util
 
+import android.util.LruCache
 import androidx.core.text.HtmlCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.Request
@@ -10,10 +14,17 @@ import java.net.URLEncoder
 object PublicBookTextLoader {
 
     private val client by lazy {
-        NetworkClientProvider.clientWithTimeouts(connectSec = 8, readSec = 10)
+        NetworkClientProvider.clientWithTimeouts(connectSec = 5, readSec = 7)
     }
 
+    private val textMemoryCache = LruCache<String, String>(12)
+
     suspend fun fetchFullText(title: String, authors: String): Result<String> = withContext(Dispatchers.IO) {
+        val cacheKey = "${title.trim().lowercase()}|${authors.trim().lowercase()}"
+        textMemoryCache.get(cacheKey)?.let { cached ->
+            return@withContext Result.success(cached)
+        }
+
         val baseTitle = title
             .substringBefore("(")
             .substringBefore(":")
@@ -27,16 +38,28 @@ object PublicBookTextLoader {
                 add("$baseTitle $firstAuthor")
             }
             add(baseTitle)
+        }.distinct()
+
+        // Параллельно ищем в русской Викитеке по всем вариантам запроса
+        val wikiResults = coroutineScope {
+            queries.map { q ->
+                async(Dispatchers.IO) { fetchFromRussianWikisource(q) }
+            }.awaitAll()
+        }
+        wikiResults.firstOrNull { it.isSuccess }?.let { success ->
+            textMemoryCache.put(cacheKey, success.getOrThrow())
+            return@withContext success
         }
 
-        for (q in queries) {
-            val wikiRes = fetchFromRussianWikisource(q)
-            if (wikiRes.isSuccess) return@withContext wikiRes
+        // Параллельно ищем в Project Gutenberg (Gutendex)
+        val gutResults = coroutineScope {
+            queries.map { q ->
+                async(Dispatchers.IO) { fetchFromGutendex(q) }
+            }.awaitAll()
         }
-
-        for (q in queries) {
-            val gutRes = fetchFromGutendex(q)
-            if (gutRes.isSuccess) return@withContext gutRes
+        gutResults.firstOrNull { it.isSuccess }?.let { success ->
+            textMemoryCache.put(cacheKey, success.getOrThrow())
+            return@withContext success
         }
 
         Result.failure(
@@ -64,7 +87,7 @@ object PublicBookTextLoader {
         return try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val host = listOf("ru", "wikisource", "org").joinToString(".")
-            val searchUrl = "https://$host/w/api.php?action=query&list=search&srsearch=$encoded&format=json&srlimit=5"
+            val searchUrl = "https://$host/w/api.php?action=query&list=search&srsearch=$encoded&format=json&srlimit=3"
 
             val searchBody = executeGet(searchUrl, "LibnoteCollegeApp/1.0")
                 ?: return Result.failure(IllegalStateException("Викитека недоступна"))
@@ -72,7 +95,7 @@ object PublicBookTextLoader {
             val searchResults = Json.parseToJsonElement(searchBody).jsonObject["query"]?.jsonObject
                 ?.get("search")?.jsonArray ?: return Result.failure(IllegalStateException("Не найдено"))
 
-            for (item in searchResults.take(3)) {
+            for (item in searchResults.take(2)) {
                 val pageTitle = item.jsonObject["title"]?.jsonPrimitive?.content ?: continue
                 val encodedPage = URLEncoder.encode(pageTitle, "UTF-8")
                 val parseUrl = "https://$host/w/api.php?action=parse&page=$encodedPage&prop=text&format=json"

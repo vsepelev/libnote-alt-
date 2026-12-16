@@ -52,7 +52,8 @@ import kotlinx.coroutines.launch
 fun SearchScreen(
     viewModel: LibnoteViewModel,
     onBookClick: (String) -> Unit,
-    onThemeToggleWithOrigin: (Offset) -> Unit = { viewModel.toggleTheme() }
+    onThemeToggleWithOrigin: (Offset) -> Unit = { viewModel.toggleTheme() },
+    onExitApp: () -> Unit = {}
 ) {
     val query by viewModel.searchQuery.collectAsState()
     val state by viewModel.searchState.collectAsState()
@@ -109,17 +110,7 @@ fun SearchScreen(
             Text("Libnote", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
 
             IconButton(
-                onClick = {
-                    if (showMascot) {
-                        viewModel.triggerMascot(MascotEmotion.FAREWELL)
-                        scope.launch {
-                            delay(1900L)
-                            (context as? Activity)?.finish()
-                        }
-                    } else {
-                        (context as? Activity)?.finish()
-                    }
-                }
+                onClick = { onExitApp() }
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ExitToApp,
@@ -389,7 +380,11 @@ fun SearchScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(filteredRecommendations, key = { it.id }) { book ->
+                            items(
+                                items = filteredRecommendations,
+                                key = { it.id },
+                                contentType = { "book_item" }
+                            ) { book ->
                                 BookListCard(
                                     book = book,
                                     badgeText = "Рекомендовано",
@@ -397,6 +392,7 @@ fun SearchScreen(
                                 )
                             }
                         }
+
                     } else {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
@@ -440,7 +436,11 @@ fun SearchScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(filteredBooks, key = { it.id }) { book ->
+                    items(
+                        items = filteredBooks,
+                        key = { it.id },
+                        contentType = { "book_item" }
+                    ) { book ->
                         val isSimilar = book.id in similarBookIds
                         BookListCard(
                             book = book,
@@ -461,57 +461,90 @@ private fun BookListCard(
     onClick: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp)
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             AsyncImage(
-                model = book.thumbnailUrl,
+                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                    .data(book.thumbnailUrl)
+                    .size(220, 330)
+                    .crossfade(false)
+                    .build(),
                 contentDescription = book.title,
-                modifier = Modifier.size(56.dp, 76.dp).clip(RoundedCornerShape(8.dp)).background(Color.LightGray),
+                modifier = Modifier
+                    .size(56.dp, 82.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.LightGray),
                 contentScale = ContentScale.Crop
             )
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                if (badgeText != null) {
+            Column(modifier = Modifier.weight(1f)) {
+                if (!badgeText.isNullOrBlank()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
                         shape = RoundedCornerShape(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                modifier = Modifier.size(12.dp),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
                     }
                     Spacer(Modifier.height(4.dp))
                 }
-                Text(book.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(book.authors, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = book.title,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = book.authors,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SuggestionChip(onClick = {}, label = { Text(book.publishedYear) })
-                    if (book.isPublicDomain) {
-                        SuggestionChip(onClick = {}, label = { Text("Свободное чтение") })
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = book.publishedYear,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    book.averageRating?.let { rating ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFFFB300),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Text(
+                                text = "$rating",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
         }
     }
 }
+
 
 private fun applyDeepFilters(
     books: List<Book>,

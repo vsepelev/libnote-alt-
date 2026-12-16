@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.Year
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.*
+
 
 sealed interface SearchResult {
     data class Success(
@@ -56,6 +58,31 @@ class BookRepository(
 ) {
     companion object {
         val CACHE_TTL_MILLIS = TimeUnit.DAYS.toMillis(7)
+    }
+
+    private val googleApiSemaphore = kotlinx.coroutines.sync.Semaphore(3)
+
+    private suspend fun <T> rateLimitedGoogleCall(block: suspend () -> T): T {
+        googleApiSemaphore.acquire()
+        return try {
+            block()
+        } finally {
+            kotlinx.coroutines.delay(150L)
+            googleApiSemaphore.release()
+        }
+    }
+
+    private suspend fun <T> safeGoogleCall(block: suspend () -> T): T {
+        return try {
+            rateLimitedGoogleCall(block)
+        } catch (e: retrofit2.HttpException) {
+            if (e.code() == 429) {
+                kotlinx.coroutines.delay(1200L)
+                rateLimitedGoogleCall(block)
+            } else {
+                throw e
+            }
+        }
     }
 
     fun observeBookAnnotations(bookId: String) = dao.observeAnnotationsForBook(bookId)
@@ -132,11 +159,13 @@ class BookRepository(
         }
 
         return try {
-            val response = api.searchVolumes(
-                query = apiQuery,
-                maxResults = 25,
-                apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-            )
+            val response = safeGoogleCall {
+                api.searchVolumes(
+                    query = apiQuery,
+                    maxResults = 25,
+                    apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
+                )
+            }
             val allowedDtos = ContentFilter.filterSearchResults(cleanQuery, response.items)
                 .getOrElse { err ->
                     return SearchResult.Error(err.message ?: "Доступ к материалам ограничен законодательством РФ.")
@@ -157,7 +186,18 @@ class BookRepository(
                 )
             }
         } catch (e: Exception) {
-            if (cached.isNotEmpty()) {
+            val fallbackBooks = searchOpenLibraryFallback(cleanQuery, limit = 20)
+            if (fallbackBooks.isNotEmpty()) {
+                dao.clearCacheForQuery(normalizedTag)
+                dao.upsertCachedBooks(fallbackBooks.map { it.toCachedEntity(normalizedTag, now) })
+                val ranked = rankBooksByShelfSimilarity(fallbackBooks).map { it.first }
+                SearchResult.Success(
+                    books = ranked,
+                    isFromCache = false,
+                    lastUpdatedMillis = now,
+                    isStale = false
+                )
+            } else if (cached.isNotEmpty()) {
                 val ranked = rankBooksByShelfSimilarity(cached.map { it.toDomain() }).map { it.first }
                 SearchResult.Success(
                     books = ranked,
@@ -170,6 +210,33 @@ class BookRepository(
             }
         }
     }
+
+    suspend fun getCachedPopularBooks(
+        periodCode: String,
+        sourceCode: String,
+        categoriesRu: Set<String>
+    ): List<PopularBookItem> {
+        val catPart = if (categoriesRu.isEmpty()) "all" else categoriesRu.sorted().joinToString("_")
+        val cacheKey = "pop_${periodCode}_${sourceCode}_$catPart"
+        return dao.getCachedSearch(cacheKey)
+            .map { it.toDomain() }
+            .filter { ContentFilter.isBookAllowedLocal(it) }
+            .mapIndexed { idx, b ->
+                PopularBookItem(
+                    book = b,
+                    sourceBadge = if (sourceCode == "ALL") "Топ" else sourceCode,
+                    popularityScore = (98 - idx * 2).coerceAtLeast(50)
+                )
+            }
+    }
+
+    suspend fun getCachedUpcomingBooks(): List<PopularBookItem> {
+        return dao.getCachedSearch("upcoming_future_books")
+            .map { it.toDomain() }
+            .filter { ContentFilter.isBookAllowedLocal(it) }
+            .map { PopularBookItem(it, "Ожидается выход") }
+    }
+
 
     suspend fun getPopularBooks(
         periodCode: String,
@@ -222,11 +289,11 @@ class BookRepository(
                     realTopTitles.take(12).mapIndexed { index, entry ->
                         async {
                             try {
-                                val res = api.searchVolumes(
+                                val res = safeGoogleCall { api.searchVolumes(
                                     query = "\"${entry.title}\"",
                                     maxResults = 3,
                                     apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-                                )
+                                ) }
                                 val allowed = ContentFilter.filterSearchResults(entry.title, res.items).getOrNull().orEmpty()
                                 val bestMatch = allowed.map { it.toDomain() }
                                     .sortedByDescending { (if (it.thumbnailUrl != null) 2 else 0) + (if (it.averageRating != null) 1 else 0) }
@@ -266,12 +333,12 @@ class BookRepository(
                     queriesToRun.map { q ->
                         async {
                             try {
-                                val response = api.searchVolumes(
+                                val response = safeGoogleCall { api.searchVolumes(
                                     query = q,
                                     maxResults = 15,
                                     orderBy = orderParam,
                                     apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-                                )
+                                ) }
                                 val allowedDtos = ContentFilter.filterSearchResults(q, response.items).getOrNull().orEmpty()
                                 allowedDtos.map { it.toDomain() }
                                     .filter { book ->
@@ -294,6 +361,17 @@ class BookRepository(
                         val rankPoints = (35 - idx * 1.5).toInt().coerceAtLeast(12)
                         registerCandidate(book, "Google Books", rankPoints)
                     }
+                }
+            }
+
+            if (bookObjects.isEmpty()) {
+                val fallbackQuery = if (categoriesRu.isEmpty()) {
+                    "bestsellers $currentYear"
+                } else {
+                    "${categoriesRu.first()} $currentYear"
+                }
+                searchOpenLibraryFallback(fallbackQuery, limit = 20).forEachIndexed { idx, book ->
+                    registerCandidate(book, "Open Library", (40 - idx).coerceAtLeast(15))
                 }
             }
 
@@ -327,6 +405,7 @@ class BookRepository(
                 .filter { ContentFilter.isBookAllowedLocal(it) }
                 .mapIndexed { idx, b -> PopularBookItem(b, "Из кэша", (85 - idx * 3).coerceAtLeast(40)) }
         }
+
     }
 
     suspend fun getUpcomingBooks(): List<PopularBookItem> {
@@ -349,11 +428,11 @@ class BookRepository(
                 upcomingTitles.take(8).map { entry ->
                     async {
                         try {
-                            val res = api.searchVolumes(
+                            val res = safeGoogleCall { api.searchVolumes(
                                 query = "\"${entry.title}\"",
                                 maxResults = 3,
                                 apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-                            )
+                            ) }
                             val allowed = ContentFilter.filterSearchResults(entry.title, res.items).getOrNull().orEmpty()
                             entry.sourceName to allowed.map { it.toDomain() }.firstOrNull()
                         } catch (_: Exception) {
@@ -374,12 +453,12 @@ class BookRepository(
                 queries.map { q ->
                     async {
                         try {
-                            val response = api.searchVolumes(
+                            val response = safeGoogleCall { api.searchVolumes(
                                 query = q,
                                 maxResults = 15,
                                 orderBy = "newest",
                                 apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-                            )
+                            ) }
                             val allowed = ContentFilter.filterSearchResults(q, response.items).getOrNull().orEmpty()
                             allowed.map { it.toDomain() }
                                 .sortedByDescending { it.publishedYear.trim().take(4).toIntOrNull() ?: 0 }
@@ -397,6 +476,14 @@ class BookRepository(
                         val yearInt = book.publishedYear.trim().take(4).toIntOrNull() ?: 0
                         val label = if (yearInt >= nextYear) "Выход в $yearInt г." else "Скоро в продаже"
                         resultItems.add(PopularBookItem(book, label))
+                    }
+                }
+            }
+
+            if (resultItems.isEmpty()) {
+                searchOpenLibraryFallback("new books $nextYear", limit = 20).forEach { book ->
+                    if (seenTitles.add(book.title.trim().lowercase())) {
+                        resultItems.add(PopularBookItem(book, "Open Library"))
                     }
                 }
             }
@@ -537,11 +624,11 @@ class BookRepository(
             val authorJobs = topAuthors.map { author ->
                 async {
                     try {
-                        val response = api.searchVolumes(
+                        val response = safeGoogleCall { api.searchVolumes(
                             query = "inauthor:\"$author\"",
                             maxResults = 10,
                             apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-                        )
+                        ) }
                         val allowed = ContentFilter.filterSearchResults(author, response.items).getOrNull().orEmpty()
                         allowed.map { it.toDomain() to 10 }
                     } catch (_: Exception) {
@@ -552,11 +639,11 @@ class BookRepository(
             val genreJobs = topGenres.map { genre ->
                 async {
                     try {
-                        val response = api.searchVolumes(
+                        val response = safeGoogleCall { api.searchVolumes(
                             query = "subject:\"$genre\"",
                             maxResults = 10,
                             apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-                        )
+                        ) }
                         val allowed = ContentFilter.filterSearchResults(genre, response.items).getOrNull().orEmpty()
                         allowed.map { it.toDomain() to 5 }
                     } catch (_: Exception) {
@@ -565,6 +652,17 @@ class BookRepository(
                 }
             }
             (authorJobs + genreJobs).awaitAll().flatten()
+        }
+
+        if (candidates.isEmpty()) {
+            val seedQuery = topAuthors.firstOrNull() ?: topGenres.firstOrNull() ?: "bestsellers"
+            return searchOpenLibraryFallback(seedQuery, limit = 15)
+                .filter { book ->
+                    book.id !in ratedBookIds &&
+                            book.title.trim().lowercase() !in ratedTitlesLower &&
+                            ContentFilter.isBookAllowedLocal(book)
+                }
+                .take(15)
         }
 
         return candidates
@@ -593,9 +691,9 @@ class BookRepository(
 
         var resolvedBook: Book? = null
 
-        if (networkMonitor.isOnline()) {
+        if (!bookId.startsWith("ol_") && networkMonitor.isOnline()) {
             try {
-                val dto = api.getVolumeById(bookId, BuildConfig.GOOGLE_BOOKS_API_KEY)
+                val dto = safeGoogleCall { api.getVolumeById(bookId, BuildConfig.GOOGLE_BOOKS_API_KEY) }
                 val allowed = ContentFilter.filterSearchResults(dto.volumeInfo.title.orEmpty(), listOf(dto)).getOrNull()
                 if (allowed.isNullOrEmpty()) {
                     return BookDetailBundle(null, "", null, null, emptyList())
@@ -612,6 +710,13 @@ class BookRepository(
             } else {
                 val cached = dao.getCachedBookById(bookId)?.toDomain()
                 resolvedBook = if (cached != null && ContentFilter.isBookAllowedLocal(cached)) cached else null
+            }
+        }
+
+        if (resolvedBook == null && bookId.startsWith("ol_") && networkMonitor.isOnline()) {
+            resolvedBook = fetchOpenLibraryWorkDetails(bookId)
+            if (resolvedBook != null) {
+                dao.upsertCachedBooks(listOf(resolvedBook.toCachedEntity("detail_$bookId", System.currentTimeMillis())))
             }
         }
 
@@ -633,11 +738,11 @@ class BookRepository(
     private suspend fun fetchOtherBooksByAuthor(authorName: String, excludeBookId: String): List<Book> {
         return try {
             val authorQuery = "inauthor:\"$authorName\""
-            val response = api.searchVolumes(
+            val response = safeGoogleCall { api.searchVolumes(
                 query = authorQuery,
                 maxResults = 10,
                 apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-            )
+            ) }
             val allowed = ContentFilter.filterSearchResults(authorName, response.items).getOrNull() ?: return emptyList()
             allowed.map { it.toDomain() }
                 .filter { it.id != excludeBookId }
@@ -737,7 +842,7 @@ class BookRepository(
             var updatedCount = 0
             val now = System.currentTimeMillis()
             for (item in savedList) {
-                val dto = api.getVolumeById(item.bookId, BuildConfig.GOOGLE_BOOKS_API_KEY)
+                val dto = safeGoogleCall { api.getVolumeById(item.bookId, BuildConfig.GOOGLE_BOOKS_API_KEY) }
                 val allowed = ContentFilter.filterSearchResults(dto.volumeInfo.title.orEmpty(), listOf(dto)).getOrNull()
                 if (allowed.isNullOrEmpty()) {
                     dao.deleteSavedBook(item.bookId)
@@ -779,11 +884,11 @@ class BookRepository(
         var resolvedTitle: String? = null
         var resolvedAuthor: String? = null
         try {
-            val response = api.searchVolumes(
+            val response = safeGoogleCall { api.searchVolumes(
                 query = cleanQuery,
                 maxResults = 3,
                 apiKey = BuildConfig.GOOGLE_BOOKS_API_KEY
-            )
+            ) }
             val allowed = ContentFilter.filterSearchResults(cleanQuery, response.items).getOrNull().orEmpty()
             val topBook = allowed.map { it.toDomain() }.firstOrNull()
             if (topBook != null) {
@@ -799,5 +904,122 @@ class BookRepository(
         )
         return adaptations to (resolvedTitle ?: cleanQuery)
     }
+
+    private suspend fun fetchOpenLibraryWorkDetails(bookId: String): Book? {
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val workKey = "/works/${bookId.removePrefix("ol_")}"
+                val host = listOf("openlibrary", "org").joinToString(".")
+                val coversHost = listOf("covers", "openlibrary", "org").joinToString(".")
+                val req = okhttp3.Request.Builder()
+                    .url("https://$host$workKey.json")
+                    .header("User-Agent", "LibnoteApp/1.0")
+                    .build()
+                val body = com.college.libnote.util.NetworkClientProvider.clientWithTimeouts(6, 10)
+                    .newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.string() else null
+                    } ?: return@withContext null
+
+                val obj = Json.parseToJsonElement(body).jsonObject
+                val title = obj["title"]?.jsonPrimitive?.content ?: return@withContext null
+                val descEl = obj["description"]
+                val description = when {
+                    descEl is JsonPrimitive -> descEl.contentOrNull.orEmpty()
+                    descEl is JsonObject -> descEl["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    else -> ""
+                }
+                val coverId = obj["covers"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.longOrNull
+                val thumb = coverId?.let { "https://$coversHost/b/id/$it-L.jpg" }
+                val subjects = obj["subjects"]?.jsonArray?.take(5)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+
+                Book(
+                    id = bookId,
+                    title = title,
+                    authors = "Open Library",
+                    authorsList = emptyList(),
+                    publisher = "Open Library",
+                    publishedYear = "",
+                    pageCount = null,
+                    isbn = null,
+                    averageRating = null,
+                    categories = subjects,
+                    description = description,
+                    thumbnailUrl = thumb,
+                    isPublicDomain = true,
+                    viewability = "PARTIAL",
+                    webReaderLink = "https://$host$workKey",
+                    buyLink = null,
+                    infoLink = "https://$host$workKey"
+                ).takeIf { ContentFilter.isBookAllowedLocal(it) }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private suspend fun searchOpenLibraryFallback(query: String, limit: Int = 15): List<Book> {
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+                val host = listOf("openlibrary", "org").joinToString(".")
+                val coversHost = listOf("covers", "openlibrary", "org").joinToString(".")
+                val url = "https://$host/search.json?q=$encoded&limit=$limit"
+                val req = okhttp3.Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "LibnoteApp/1.0")
+                    .build()
+                val body = com.college.libnote.util.NetworkClientProvider.clientWithTimeouts(6, 10)
+                    .newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.string() else null
+                    } ?: return@withContext emptyList()
+
+                val root = Json.parseToJsonElement(body).jsonObject
+                val docs = root["docs"]?.jsonArray ?: return@withContext emptyList()
+
+                docs.mapNotNull { el ->
+                    val obj = el.jsonObject
+                    val key = obj["key"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                    val title = obj["title"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                    val authorsList = obj["author_name"]?.jsonArray
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                        ?: emptyList()
+                    val year = obj["first_publish_year"]?.jsonPrimitive?.intOrNull?.toString() ?: ""
+                    val coverId = obj["cover_i"]?.jsonPrimitive?.longOrNull
+                    val thumb = coverId?.let { "https://$coversHost/b/id/$it-M.jpg" }
+                    val subjects = obj["subject"]?.jsonArray
+                        ?.take(4)
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                        ?: emptyList()
+                    val rating = obj["ratings_average"]?.jsonPrimitive?.doubleOrNull
+                    val pages = obj["number_of_pages_median"]?.jsonPrimitive?.intOrNull
+
+                    Book(
+                        id = "ol_${key.removePrefix("/works/")}",
+                        title = title,
+                        authors = if (authorsList.isEmpty()) "Автор не указан" else authorsList.joinToString(", "),
+                        authorsList = authorsList,
+                        publisher = "Open Library",
+                        publishedYear = year,
+                        pageCount = pages,
+                        isbn = null,
+                        averageRating = rating,
+                        categories = subjects,
+                        description = "",
+                        thumbnailUrl = thumb,
+                        isPublicDomain = true,
+                        viewability = "PARTIAL",
+                        webReaderLink = "https://$host$key",
+                        buyLink = null,
+                        infoLink = "https://$host$key"
+                    )
+                }.filter { ContentFilter.isBookAllowedLocal(it) }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+    }
+
+
 
 }

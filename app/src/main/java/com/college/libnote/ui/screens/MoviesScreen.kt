@@ -189,14 +189,19 @@ fun MoviesScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
-                    items(s.movies, key = { it.id }) { movie ->
+                    items(
+                        items = s.movies,
+                        key = { it.id },
+                        contentType = { "movie_item" }
+                    ) { movie ->
                         MovieAdaptationCard(movie = movie)
                     }
                 }
             }
+            }
         }
     }
-}
+
 
 @Composable
 private fun MovieAdaptationCard(movie: MovieAdaptation) {
@@ -226,7 +231,11 @@ private fun MovieAdaptationCard(movie: MovieAdaptation) {
                     )
                     if (!movie.posterUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = movie.posterUrl,
+                            model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                                .data(movie.posterUrl)
+                                .size(240, 360)
+                                .crossfade(false)
+                                .build(),
                             contentDescription = movie.title,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop

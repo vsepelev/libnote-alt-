@@ -21,6 +21,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.awaitAll
 import com.college.libnote.domain.model.MovieSearchUiState
 
 
@@ -215,7 +216,7 @@ class LibnoteViewModel(
             return
         }
         movieSearchJob = viewModelScope.launch {
-            delay(550)
+            delay(280)
             executeMovieSearch(newQuery)
         }
     }
@@ -335,24 +336,42 @@ class LibnoteViewModel(
     }
 
     fun loadPopularBooks() {
-        viewModelScope.launch {
-            _isLoadingPopular.value = true
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val period = _popularPeriod.value.name
+            val source = _popularSource.value.code
+            val cats = _popularCategories.value
+
+            val cached = repository.getCachedPopularBooks(period, source, cats)
+            if (cached.isNotEmpty()) {
+                _popularBooks.value = cached
+            } else {
+                _isLoadingPopular.value = true
+            }
+
             _popularBooks.value = repository.getPopularBooks(
-                periodCode = _popularPeriod.value.name,
-                sourceCode = _popularSource.value.code,
-                categoriesRu = _popularCategories.value
+                periodCode = period,
+                sourceCode = source,
+                categoriesRu = cats
             )
             _isLoadingPopular.value = false
         }
     }
 
+
     fun loadUpcomingBooks() {
-        viewModelScope.launch {
-            _isLoadingUpcoming.value = true
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val cached = repository.getCachedUpcomingBooks()
+            if (cached.isNotEmpty()) {
+                _upcomingBooks.value = cached
+            } else {
+                _isLoadingUpcoming.value = true
+            }
             _upcomingBooks.value = repository.getUpcomingBooks()
             _isLoadingUpcoming.value = false
         }
     }
+
+
 
     private val _translatedUpcomingMap = MutableStateFlow<Map<String, String>>(emptyMap())
     val translatedUpcomingMap: StateFlow<Map<String, String>> = _translatedUpcomingMap.asStateFlow()
@@ -373,20 +392,30 @@ class LibnoteViewModel(
         if (booksToTranslate.isEmpty()) return
         viewModelScope.launch {
             _isTranslatingUpcoming.value = true
-            val updatedMap = _translatedUpcomingMap.value.toMutableMap()
-            for (book in booksToTranslate) {
-                translator.translateToRussian(
-                    text = book.description,
-                    bookTitle = book.title,
-                    bookAuthors = book.authors
-                ).onSuccess { translated ->
-                    updatedMap[book.id] = translated
-                    _translatedUpcomingMap.value = updatedMap.toMap()
-                }
+            val semaphore = kotlinx.coroutines.sync.Semaphore(4)
+            kotlinx.coroutines.coroutineScope {
+                booksToTranslate.map { book ->
+                    async(kotlinx.coroutines.Dispatchers.IO) {
+                        semaphore.acquire()
+                        try {
+                            translator.translateToRussian(
+                                text = book.description,
+                                bookTitle = book.title,
+                                bookAuthors = book.authors
+                            ).onSuccess { translated ->
+                                _translatedUpcomingMap.update { it + (book.id to translated) }
+                            }
+                        } finally {
+                            semaphore.release()
+                        }
+                    }
+                }.awaitAll()
             }
             _isTranslatingUpcoming.value = false
         }
     }
+
+
     fun updateSearchFilters(newFilters: SearchFilterOptions) {
         _searchFilters.value = newFilters
     }
@@ -447,7 +476,13 @@ class LibnoteViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private var searchJob: Job? = null
     init {
-        refreshRecommendations()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            launch { refreshRecommendations() }
+            kotlinx.coroutines.delay(450L)
+            launch { loadPopularBooks() }
+            kotlinx.coroutines.delay(450L)
+            launch { loadUpcomingBooks() }
+        }
     }
     fun refreshRecommendations() {
         viewModelScope.launch {
@@ -536,10 +571,14 @@ class LibnoteViewModel(
             _searchState.value = SearchUiState.Loading
             _searchState.value = when (val res = repository.searchBooks(query, authorOnly = _isAuthorSearchMode.value)) {
                 is SearchResult.Success -> {
-                    val ranked = repository.rankBooksByShelfSimilarity(res.books)
-                    _similarBookIds.value = ranked.filter { it.second }.map { it.first.id }.toSet()
+                    val (rankedBooks, similarIds) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        val ranked = repository.rankBooksByShelfSimilarity(res.books)
+                        val ids = ranked.filter { it.second }.map { it.first.id }.toSet()
+                        ranked.map { it.first } to ids
+                    }
+                    _similarBookIds.value = similarIds
                     SearchUiState.Success(
-                        ranked.map { it.first }, res.isFromCache, res.lastUpdatedMillis, res.isStale
+                        rankedBooks, res.isFromCache, res.lastUpdatedMillis, res.isStale
                     )
                 }
                 SearchResult.Empty -> SearchUiState.Empty
@@ -548,6 +587,7 @@ class LibnoteViewModel(
             }
         }
     }
+
     private var detailLoadJob: Job? = null
 
     fun loadBookDetail(bookId: String) {

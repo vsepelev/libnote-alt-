@@ -75,33 +75,42 @@ fun BookReaderScreen(viewModel: LibnoteViewModel, onBack: () -> Unit) {
         )
     }
 
-    val pages = remember(fullText, fontSizeSp) {
-        val text = fullText ?: return@remember emptyList()
-        val charsPerPage = when {
-            fontSizeSp <= 14 -> 1450
-            fontSizeSp <= 16 -> 1150
-            fontSizeSp <= 18 -> 920
-            else -> 750
+    val pages by produceState(initialValue = emptyList<String>(), fullText, fontSizeSp) {
+        val text = fullText
+        if (text == null) {
+            value = emptyList()
+            return@produceState
         }
-        val result = mutableListOf<String>()
-        var idx = 0
-        while (idx < text.length) {
-            var end = (idx + charsPerPage).coerceAtMost(text.length)
-            if (end < text.length) {
-                val lastBreak = text.lastIndexOf('\n', end)
-                val lastSpace = text.lastIndexOf(' ', end)
-                val splitAt = maxOf(lastBreak, lastSpace)
-                if (splitAt > idx + charsPerPage / 2) {
-                    end = splitAt + 1
-                }
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val charsPerPage = when {
+                fontSizeSp <= 14 -> 1450
+                fontSizeSp <= 16 -> 1150
+                fontSizeSp <= 18 -> 920
+                else -> 750
             }
-            result.add(text.substring(idx, end).trim())
-            idx = end
+            val result = ArrayList<String>(text.length / charsPerPage + 1)
+            var idx = 0
+            while (idx < text.length) {
+                var end = (idx + charsPerPage).coerceAtMost(text.length)
+                if (end < text.length) {
+                    val lastBreak = text.lastIndexOf('\n', end)
+                    val lastSpace = text.lastIndexOf(' ', end)
+                    val splitAt = maxOf(lastBreak, lastSpace)
+                    if (splitAt > idx + charsPerPage / 2) {
+                        end = splitAt + 1
+                    }
+                }
+                result.add(text.substring(idx, end).trim())
+                idx = end
+            }
+            result
         }
-        result
     }
 
-    val pagerState = androidx.compose.foundation.pager.rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
+
+    val pagerState = androidx.compose.foundation.pager.rememberPagerState(
+        pageCount = { pages.size.coerceAtLeast(1) }
+    )
     val currentPage = pagerState.currentPage
     val isCurrentPageBookmarked = annotations.any { it.isBookmark && it.pageIndex == currentPage }
 
@@ -166,6 +175,7 @@ fun BookReaderScreen(viewModel: LibnoteViewModel, onBack: () -> Unit) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         androidx.compose.foundation.pager.HorizontalPager(
                             state = pagerState,
+                            beyondViewportPageCount = 1,
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         ) { pageIndex ->
                             val paragraphs = remember(pages[pageIndex]) {

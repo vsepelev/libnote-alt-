@@ -12,6 +12,7 @@ enum class ReadingStatus(val label: String) {
     }
 }
 
+@androidx.compose.runtime.Immutable
 data class Book(
     val id: String,
     val title: String,

@@ -98,11 +98,16 @@ fun ShelfScreen(viewModel: LibnoteViewModel, onBookClick: (String) -> Unit) {
                         Column(Modifier.padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 AsyncImage(
-                                    model = item.book.thumbnailUrl,
+                                    model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                                        .data(item.book.thumbnailUrl)
+                                        .size(220, 330)
+                                        .crossfade(false)
+                                        .build(),
                                     contentDescription = item.book.title,
-                                    modifier = Modifier.size(48.dp, 64.dp).clip(RoundedCornerShape(6.dp)).background(Color.LightGray),
+                                    modifier = Modifier.size(48.dp, 64.dp).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
                                     contentScale = ContentScale.Crop
                                 )
+
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(item.book.title, fontWeight = FontWeight.Bold, maxLines = 2)

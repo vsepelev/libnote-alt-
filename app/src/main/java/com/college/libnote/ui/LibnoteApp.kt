@@ -3,6 +3,8 @@ package com.college.libnote.ui
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -18,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -26,6 +29,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import com.college.libnote.LibnoteViewModel
+import com.college.libnote.ui.mascot.FarewellBackdropEffect
 import com.college.libnote.ui.mascot.MascotEmotion
 import com.college.libnote.ui.mascot.MascotOverlay
 import com.college.libnote.ui.screens.AboutScreen
@@ -48,6 +52,7 @@ fun LibnoteApp(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
+    val isDarkTheme by viewModel.isDarkTheme.collectAsState()
     val isThemeAnimating by viewModel.isThemeAnimating.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -58,10 +63,32 @@ fun LibnoteApp(
     val mascotState by viewModel.mascotState.collectAsState()
     var isExiting by remember { mutableStateOf(false) }
 
+    val isFarewell = isExiting || mascotState.emotion == MascotEmotion.FAREWELL
+
+    val triggerAppExit: () -> Unit = {
+        if (isExiting) {
+            (context as? Activity)?.finish()
+        } else if (showMascot) {
+            isExiting = true
+            viewModel.triggerMascot(MascotEmotion.FAREWELL)
+            scope.launch {
+                delay(2150L)
+                (context as? Activity)?.finish()
+            }
+        } else {
+            (context as? Activity)?.finish()
+        }
+    }
+
+    val mascotScale by animateFloatAsState(
+        targetValue = if (isFarewell) 2.5f else 1f,
+        animationSpec = tween(durationMillis = 480),
+        label = "mascotFarewellScale"
+    )
+
     val showBottomBar = currentRoute in listOf("search", "popular", "upcoming", "movies", "shelf", "about")
     val isReaderScreen = currentRoute?.startsWith("reader/") == true
 
-    // На экране чтения поднимаем маскота выше нижней панели перелистывания страниц
     val mascotBottomPadding by animateDpAsState(
         targetValue = if (isReaderScreen) 96.dp else 0.dp,
         label = "mascotBottomPadding"
@@ -78,22 +105,13 @@ fun LibnoteApp(
         }
     }
 
-    BackHandler(enabled = showBottomBar && showMascot) {
-        if (isExiting) {
-            (context as? Activity)?.finish()
-        } else {
-            isExiting = true
-            viewModel.triggerMascot(MascotEmotion.FAREWELL)
-            scope.launch {
-                delay(1900L)
-                (context as? Activity)?.finish()
-            }
-        }
+    BackHandler(enabled = showBottomBar) {
+        triggerAppExit()
     }
 
     Scaffold(
         bottomBar = {
-            if (showBottomBar) {
+            if (showBottomBar && !isFarewell) {
                 NavigationBar {
                     NavigationBarItem(
                         selected = currentRoute == "search",
@@ -153,7 +171,8 @@ fun LibnoteApp(
                             if (!isThemeAnimating) {
                                 onThemeToggleWithOrigin(origin)
                             }
-                        }
+                        },
+                        onExitApp = triggerAppExit
                     )
                 }
                 composable("popular") {
@@ -204,6 +223,10 @@ fun LibnoteApp(
                 }
             }
 
+            if (isFarewell) {
+                FarewellBackdropEffect(darkTheme = isDarkTheme)
+            }
+
             MascotOverlay(
                 state = mascotState,
                 visible = showMascot,
@@ -211,8 +234,12 @@ fun LibnoteApp(
                 enableSfx = enableSfx,
                 onOneShotFinished = viewModel::resetMascotToIdle,
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(bottom = mascotBottomPadding)
+                    .align(if (isFarewell) Alignment.Center else Alignment.BottomEnd)
+                    .padding(bottom = if (isFarewell) 0.dp else mascotBottomPadding)
+                    .graphicsLayer {
+                        scaleX = mascotScale
+                        scaleY = mascotScale
+                    }
             )
         }
     }
